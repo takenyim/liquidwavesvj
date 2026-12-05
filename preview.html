@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>LiquidWavesVJ · 实时预览</title>
+<style>
+    :root {
+        --bg: #0f0f11;
+        --ink: #e8e6e3;
+        --mute: #8a8783;
+        --line: rgba(255, 255, 255, 0.10);
+        --accent: #30d158;
+        --danger: #ff3b30;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; background: var(--bg); }
+    body {
+        font-family: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+        color: var(--ink); display: flex; flex-direction: column;
+    }
+    #bar {
+        flex: 0 0 auto; display: flex; align-items: center; gap: 14px;
+        padding: 8px 16px; font-size: 12px; color: var(--mute);
+        border-bottom: 1px solid var(--line); background: #161619;
+        user-select: none; -webkit-user-select: none;
+    }
+    #bar .brand { color: var(--ink); font-weight: 700; }
+    #bar .dot {
+        width: 8px; height: 8px; border-radius: 50%;
+        background: var(--accent); box-shadow: 0 0 8px var(--accent);
+        transition: background 0.2s ease;
+    }
+    #bar .dot.off { background: var(--danger); box-shadow: none; }
+    #bar .spacer { flex: 1; }
+    #bar button {
+        background: none; border: 1px solid var(--line); color: var(--mute);
+        font: 500 11px/1 inherit; cursor: pointer; padding: 5px 10px; border-radius: 4px;
+        transition: color 0.15s ease, border-color 0.15s ease;
+    }
+    #bar button:hover { color: var(--ink); border-color: var(--mute); }
+    #bar button.active { color: var(--accent); border-color: var(--accent); }
+    #stage { flex: 1 1 auto; position: relative; }
+    iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; background: #000; }
+</style>
+</head>
+<body>
+<div id="bar">
+    <span class="brand">LiquidWavesVJ</span>
+    <span class="dot" id="dot" title="连接状态"></span>
+    <span id="status">实时预览中 — 修改 index.html / tests 会自动刷新</span>
+    <span class="spacer"></span>
+    <button id="mode" title="切换控制窗 / 输出窗(?out)">控制窗</button>
+    <button id="refresh" title="手动刷新">刷新</button>
+</div>
+<div id="stage">
+    <iframe id="app" allow="microphone; camera; display-capture; autoplay; fullscreen"></iframe>
+</div>
+<script>
+    const iframe = document.getElementById('app');
+    const dot = document.getElementById('dot');
+    const status = document.getElementById('status');
+    const modeBtn = document.getElementById('mode');
+    const refreshBtn = document.getElementById('refresh');
+
+    let out = false;   // false = control window, true = output window (?out)
+    let n = 0;
+
+    function src () {
+        // timestamp busts the HTTP cache so edits always show up fresh;
+        // ?out marks the projector window (no audio source, no UI)
+        return '/index.html?' + (out ? 'out&' : '') + 'ts=' + Date.now();
+    }
+
+    function reload (manual) {
+        n++;
+        iframe.src = src();
+        status.textContent = (manual ? '手动' : '自动') + '刷新 (' + n + ')';
+        dot.classList.remove('off');
+    }
+
+    refreshBtn.addEventListener('click', () => reload(true));
+    modeBtn.addEventListener('click', () => {
+        out = !out;
+        modeBtn.textContent = out ? '输出窗' : '控制窗';
+        modeBtn.classList.toggle('active', out);
+        reload(true);
+    });
+
+    iframe.src = src();   // first load also cache-busted
+
+    const es = new EventSource('/__reload');
+    es.addEventListener('reload', () => reload(false));
+    es.onopen = () => { dot.classList.remove('off'); };
+    es.onerror = () => { dot.classList.add('off'); status.textContent = '连接断开,重连中…'; };
+</script>
+</body>
+</html>
