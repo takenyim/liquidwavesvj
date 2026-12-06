@@ -56,6 +56,13 @@
         position: absolute; top: var(--xl); left: 28px;
         font-weight: 700; font-size: 14px; color: var(--on-dark);
     }
+    .bpm-display {
+        position: absolute; top: var(--xl); left: 50%;
+        transform: translateX(-50%);
+        font-weight: 700; font-size: 14px; color: var(--on-dark);
+        opacity: 0.85; letter-spacing: 0.05em;
+        z-index: 4; pointer-events: none;
+    }
     .modes, .filters {
         position: absolute; right: 28px;
         display: flex; gap: 0;
@@ -561,6 +568,7 @@
 
     <div class="ui">
         <div class="title">YimsWaveVJsystem</div>
+        <div class="bpm-display" id="bpm-display">-- BPM</div>
         <button class="panel-toggle" id="panel-toggle" data-i18n="Settings">Settings</button>
 
         <div class="modes" id="modes">
@@ -752,6 +760,12 @@
         </section>
 
         <section>
+            <h3 data-i18n="BPM">BPM</h3>
+            <div class="bpm-readout"><span data-i18n="Current BPM">Current BPM</span><span class="ctrl-value" id="bpm-readout">--</span></div>
+            <div id="bpm-controls"></div>
+        </section>
+
+        <section>
             <h3 data-i18n="Presets">Presets</h3>
             <div class="preset-save-row">
                 <input type="text" id="preset-name" maxlength="40" data-i18n-ph="Preset name" placeholder="Preset name">
@@ -854,6 +868,9 @@ const DEFAULTS = {
     VOCAL_DENSITY: 1,
     VOCAL_BOOST: 1.5,
     VOCAL_FLOW: 0.4,
+    BPM_FOLLOW: 1,
+    BPM_BREATH: 0.5,
+    BPM_PULSE: 0.5,
     BANDS_DENSITY: 1,
 };
 let config = Object.assign({}, DEFAULTS);
@@ -1639,6 +1656,14 @@ function dyeFadeNow () {
     return hasBgImage ? 1 - bgSilence : 1;
 }
 
+function bpmExposure () {
+    let e = config.EXPOSURE;
+    if (config.BPM_FOLLOW && beat.confidence > 0.25) {
+        e *= 1 + config.BPM_BREATH * 0.35 * Math.sin(beat.phase * Math.PI * 2);
+    }
+    return e * (1 + beatFlash * 0.6);
+}
+
 function render () {
     if (currentFilter === 'ASCII') { renderAscii(); return; }
     displayProgram.bind();
@@ -1653,7 +1678,7 @@ function render () {
     gl.uniform1f(displayProgram.uniforms.uBandsDensity, config.BANDS_DENSITY);
     gl.uniform1f(displayProgram.uniforms.uVocalDensity, config.VOCAL_DENSITY);
     gl.uniform1f(displayProgram.uniforms.uVocalBoost, config.VOCAL_BOOST);
-    gl.uniform1f(displayProgram.uniforms.uExposure, config.EXPOSURE);
+    gl.uniform1f(displayProgram.uniforms.uExposure, bpmExposure());
     gl.uniform1f(displayProgram.uniforms.uContrast, config.CONTRAST);
     blit(null);
 }
@@ -1700,7 +1725,7 @@ function renderAscii () {
     gl.uniform1f(asciiProgram.uniforms.uBandsDensity, config.BANDS_DENSITY);
     gl.uniform1f(asciiProgram.uniforms.uVocalDensity, config.VOCAL_DENSITY);
     gl.uniform1f(asciiProgram.uniforms.uVocalBoost, config.VOCAL_BOOST);
-    gl.uniform1f(asciiProgram.uniforms.uExposure, config.EXPOSURE);
+    gl.uniform1f(asciiProgram.uniforms.uExposure, bpmExposure());
     gl.uniform1f(asciiProgram.uniforms.uContrast, config.CONTRAST);
     gl.uniform2f(asciiProgram.uniforms.uResolution, canvas.width, canvas.height);
     const fs = config.FILTER_STRENGTH / 100;
@@ -2015,6 +2040,81 @@ function binOf (hz) {
     const nyquist = audio.ctx.sampleRate / 2;
     return Math.max(0, Math.min(audio.analyser.frequencyBinCount - 1,
         Math.round(hz / nyquist * audio.analyser.frequencyBinCount)));
+}
+
+/* ================================================================
+   Real-time BPM — estimates tempo from beat onsets, tracks a
+   smoothed phase, and predicts the next beat. Two knobs use it:
+   BPM_BREATH (a continuous breathing sway) and BPM_PULSE (a sharp
+   flash on every beat, stronger on the bar).
+   ================================================================ */
+const beat = {
+    bpm: 0,            // estimated tempo
+    phase: 0,          // 0..1 position inside the current beat
+    interval: 0,       // beat length in seconds
+    confidence: 0,     // 0..1 how reliable the estimate is
+    beatOnset: false,  // predicted beat tick (this frame)
+    barOnset: false,   // downbeat (bar start) tick
+    beatCount: 0,      // beat index within the bar (0..3)
+    lastBeatAt: 0,     // timestamp anchor for the phase
+};
+const beatTimes = [];   // recent onset timestamps for interval stats
+let beatFlash = 0;      // decaying 0..1 flash driven by beat ticks
+
+function updateBpm (dt, now) {
+    if (IS_OUT) return;   // output window: beat state arrives over the live link
+    beat.beatOnset = false;
+    beat.barOnset = false;
+
+    // feed kick/snare onsets first (rhythm backbone), fall back to any band
+    let fed = false;
+    for (const i of [0, 2, 1, 3, 4, 5, 6]) {
+        const b = audio.bands[i];
+        if (b && b.onset) { beatTimes.push(now); fed = true; }
+    }
+    if (!fed) beatTimes.push(now - 1);   // keep the window sliding in silence
+
+    while (beatTimes.length && now - beatTimes[0] > 8) beatTimes.shift();
+
+    const ivs = [];
+    for (let i = 1; i < beatTimes.length; i++) {
+        const d = beatTimes[i] - beatTimes[i - 1];
+        if (d >= 0.2 && d <= 2.0) ivs.push(d);
+    }
+
+    if (ivs.length >= 3) {
+        const sorted = ivs.slice().sort((a, b) => a - b);
+        const med = sorted[Math.floor(sorted.length / 2)];
+        let sum = 0, cnt = 0;
+        for (const d of ivs) if (Math.abs(d - med) < med * 0.3) { sum += d; cnt++; }
+        let interval = sum / cnt;
+        let bpm = 60 / interval;
+        while (bpm > 180) bpm /= 2;   // resolve double-time ambiguity
+        while (bpm < 70) bpm *= 2;    // and half-time
+        interval = 60 / bpm;
+        beat.bpm += (bpm - beat.bpm) * (beat.bpm === 0 ? 1 : 0.15);
+        beat.interval = interval;
+        beat.confidence = Math.min(1, beat.confidence + 0.25);
+    } else {
+        beat.confidence = Math.max(0, beat.confidence - dt * 0.4);
+    }
+
+    if (beat.bpm > 0 && beat.confidence > 0.25 && config.BPM_FOLLOW) {
+        const period = 60 / beat.bpm;
+        if (!beat.lastBeatAt) beat.lastBeatAt = now;
+        let ph = (now - beat.lastBeatAt) / period;
+        while (ph >= 1) {
+            ph -= 1;
+            beat.lastBeatAt += period;
+            beat.beatCount = (beat.beatCount + 1) % 4;
+            beat.beatOnset = true;
+            if (beat.beatCount === 0) beat.barOnset = true;
+        }
+        beat.phase = ph;
+    } else {
+        beat.phase = 0;
+        beat.lastBeatAt = now;
+    }
 }
 
 function updateAudio (dt, now) {
@@ -3533,6 +3633,15 @@ function buildVocalSection () {
         () => config.VOCAL_BOOST, v => { config.VOCAL_BOOST = v; }));
 }
 
+function buildBpmSection () {
+    const host = document.getElementById('bpm-controls');
+    if (!host) return;
+    host.innerHTML = '';
+    host.appendChild(makeToggle('BPM follow', () => !!config.BPM_FOLLOW, v => { config.BPM_FOLLOW = v ? 1 : 0; }));
+    host.appendChild(makeSlider('BPM breath', 0, 1, 0.05, () => config.BPM_BREATH, v => { config.BPM_BREATH = v; }));
+    host.appendChild(makeSlider('BPM pulse', 0, 1, 0.05, () => config.BPM_PULSE, v => { config.BPM_PULSE = v; }));
+}
+
 function makeSlider (labelKey, min, max, step, get, set, intFmt) {
     const wrap = document.createElement('div');
     wrap.className = 'mini-ctrl';
@@ -3794,6 +3903,7 @@ window.addEventListener('pointercancel', releasePointer);
    ================================================================ */
 let lastTime = performance.now();
 let silenceTime = 0;
+let bpmShown = -1;
 
 function resizeCanvas () {
     const w = Math.floor(canvas.clientWidth * Math.min(window.devicePixelRatio, 2));
@@ -3816,8 +3926,21 @@ function frame () {
     if (resizeCanvas()) initFramebuffers();
 
     updateAudio(dt, simTime);
+    updateBpm(dt, simTime);
+    if (beat.beatOnset) beatFlash = Math.min(1, beatFlash + (beat.barOnset ? 1.0 : 0.6) * config.BPM_PULSE);
+    beatFlash *= Math.exp(-dt * 5);
+    beat.beatOnset = false;
+    beat.barOnset = false;
     updateVocal(dt);
     linkBroadcastAudio();
+    const shown = (beat.bpm > 0 && beat.confidence > 0.25) ? Math.round(beat.bpm) : -1;
+    if (shown !== bpmShown) {
+        bpmShown = shown;
+        const el = document.getElementById('bpm-display');
+        if (el) el.textContent = shown > 0 ? shown + ' BPM' : '-- BPM';
+        const rd = document.getElementById('bpm-readout');
+        if (rd) rd.textContent = shown > 0 ? String(shown) : '--';
+    }
 
     /* Silence sleep: once every band has been quiet for SLEEP_DELAY
        seconds, stop driving the mode entirely — no new ink at all.
@@ -3990,6 +4113,11 @@ const I18N_ZH = {
     'Layer master': '图层总控 · 频段',
     'Layer density': '图层浓度 · 人声',
     'Vocal boost': '人声增益',
+    'BPM': 'BPM',
+    'Current BPM': '当前 BPM',
+    'BPM follow': '跟随节拍',
+    'BPM breath': '呼吸强度',
+    'BPM pulse': '脉冲强度',
     'Drift': '漂移',
     'Orbit': '轨道',
     'Ring size': '环大小',
@@ -4020,6 +4148,8 @@ const TIPS = {
     'Release (ms)': ['Envelope fall time.', '包络释放（下降）时间。'],
     'Layer density': ['Overall density of the vocal layer.', '人声图层的整体浓度。'],
     'Vocal boost': ['Brightness boost of the vocal layer over the bands.', '人声层相对频段背景的亮度增益。'],
+    'BPM breath': ['How strongly the picture breathes with the beat.', '画面随节拍呼吸(亮度起伏)的强度。'],
+    'BPM pulse': ['How strong the flash on each beat is.', '每个节拍闪光脉冲的强度。'],
     'Width': ['Thickness of the stroke or element.', '笔触或元素的粗细。'],
     'Glow': ['Brightness / glow of the effect.', '特效的发光亮度。'],
     'Drift': ['Upward drift of the ribbon.', '丝带向上漂移的幅度。'],
@@ -4418,6 +4548,7 @@ function bindPanel () {
         liveParams = BANDS.map((_, i) => defaultParams(assignments[i]));
         buildBandsSection();
         buildVocalSection();
+        buildBpmSection();
         applyMode(currentMode);
         initFramebuffers();
         refreshPanel();
@@ -4513,6 +4644,7 @@ function recallPreset (p) {
             if (typeof p.state.config[k] === typeof DEFAULTS[k]) config[k] = p.state.config[k];
     buildBandsSection();
     buildVocalSection();
+    buildBpmSection();
     refreshPanel();
     applyFilterStrength();
     updateFilterStrVisibility();
@@ -4672,6 +4804,7 @@ function linkBroadcastAudio () {
         st: audio.bands.map(b => b.strength),
         al: audio.level,
         vo: [vocal.note, vocalSinging() ? 1 : 0, vocal.level, vocal.onset ? 1 : 0],
+        bt: [beat.bpm, beat.phase, beat.confidence, beat.beatOnset ? 1 : 0, beat.barOnset ? 1 : 0],
     });
 }
 function linkBroadcastBg (url) {
@@ -4745,6 +4878,13 @@ if (link) link.onmessage = (e) => {
         m.lv.forEach((v, i) => { if (audio.bands[i]) audio.bands[i].level = v; });
         m.on.forEach((v, i) => { if (v) { outPending.on[i] = true; outPending.st[i] = m.st[i] || 0; } });
         audio.level = m.al || 0;
+        if (m.bt) {
+            beat.bpm = m.bt[0] || 0;
+            beat.phase = m.bt[1] || 0;
+            beat.confidence = m.bt[2] || 0;
+            if (m.bt[3]) beat.beatOnset = true;
+            if (m.bt[4]) beat.barOnset = true;
+        }
         if (m.vo) {
             const wasVoiced = vocal.voiced;
             vocal.note = m.vo[0];
@@ -4802,6 +4942,7 @@ document.getElementById('open-output').addEventListener('click', () => {
 loadSettings();
 buildBandsSection();
 buildVocalSection();
+buildBpmSection();
 applyMode(currentMode);
 applyLanguage();
 bindPanel();
