@@ -717,7 +717,7 @@
             <h3 data-i18n="Audio">Audio</h3>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Input gain">Input gain</span><span class="ctrl-value" data-value="MIC_GAIN"></span></div>
-                <input type="range" min="0.2" max="3" step="0.1" data-config="MIC_GAIN" data-tip="Input gain">
+                <input type="range" min="0.2" max="5" step="0.1" data-config="MIC_GAIN" data-tip="Input gain">
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Beat sensitivity">Beat sensitivity</span><span class="ctrl-value" data-value="BEAT_SENS"></span></div>
@@ -861,7 +861,7 @@ const DEFAULTS = {
     CURL: 30,
     SPLAT_RADIUS: 0.25,
     SPLAT_FORCE: 6000,
-    MIC_GAIN: 1.0,
+    MIC_GAIN: 1.3,
     BEAT_SENS: 0.5,
     SLEEP_DELAY: 2,
     VOLUME: 0.8,
@@ -899,7 +899,10 @@ let currentLang = 'en';
 const STORAGE_KEY = 'yimswavevj-v1';
 const LEGACY_STORAGE_KEY = 'swirl-core-v1';   // pre-rename settings, read once as fallback
 const PRESETS_KEY = 'yimswavevj-presets-v1';
-const STATE_VERSION = 2;                       // v2: EXPOSURE is EV offset (-2..+2), not raw multiplier
+const STATE_VERSION = 3;                       // v3: boosted input gain; v2+: EXPOSURE is EV offset
+const EXPOSURE_STATE_VERSION = 2;
+const INPUT_GAIN_BOOST = 1.3;
+const MAX_INPUT_GAIN = 5;
 
 /* ================================================================
    WebGL context
@@ -1697,7 +1700,7 @@ function bpmGate () {
     return t * t * (3 - 2 * t);   // smoothstep, no hard jumps
 }
 
-const EXPOSURE_BASE = 0.125;      // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
+const EXPOSURE_BASE = 0.18;       // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
 const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migration
 function bpmExposure () {
     let e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2);
@@ -1791,13 +1794,13 @@ function correctRadius (radius) {
    amount-per-second (multiplied by dt by the caller), otherwise the dye
    accumulates ~60x too fast and overflows half-float to white, then NaN
    (black). One-shot triggers/pointer splats keep gain 1. */
-const SPLAT_VELOCITY_LIMIT = 4000.0;
-const SPLAT_DYE_LIMIT = 4.0;
+const SPLAT_VELOCITY_LIMIT = 5000.0;
+const SPLAT_DYE_LIMIT = 5.0;
 const SPLAT_TUNING = {
-    bandColorRate: 1.0, bandVelRate: 1.0,
-    vocalColorRate: 0.3, vocalVelRate: 0.3,
-    bandTriggerColor: 1.0, bandTriggerVel: 1.0,
-    vocalTriggerColor: 0.5, vocalTriggerVel: 0.5,
+    bandColorRate: 1.25, bandVelRate: 1.15,
+    vocalColorRate: 0.4, vocalVelRate: 0.35,
+    bandTriggerColor: 1.15, bandTriggerVel: 1.15,
+    vocalTriggerColor: 0.6, vocalTriggerVel: 0.55,
 };
 let splatGain = 1;
 let splatVelocityGain = 1;
@@ -4775,26 +4778,30 @@ function saveSettings () {
 /* v1 stored EXPOSURE as a raw multiplier (old default 0.1, clamped to 0.4).
    v2 uses an EV-style offset around the old default look: 0 keeps the old
    0.1 multiplier, +2 doubles it and -2 halves it. Convert old saved states
-   and old preset files to the EV scale so upgrading does not go dark. */
+   and old preset files to the EV scale so upgrading does not go dark.
+   v3 also boosts the old saved input gain once; new v3 states are untouched. */
 function legacyExposureToEV (raw) {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULTS.EXPOSURE;
     if (raw <= 0) return -2;
     return Math.max(-2, Math.min(2, 2 * Math.log2(raw / LEGACY_EXPOSURE_BASE)));
 }
 
-function applyConfigFromState (c, legacyExposure) {
+function applyConfigFromState (c, stateVersion) {
     if (!c) return;
+    const sv = Number(stateVersion) || 0;
     for (const k of Object.keys(DEFAULTS)) {
         if (typeof c[k] !== typeof DEFAULTS[k]) continue;
         let v = c[k];
-        if (k === 'EXPOSURE' && legacyExposure) v = legacyExposureToEV(v);
+        if (k === 'EXPOSURE' && sv < EXPOSURE_STATE_VERSION) v = legacyExposureToEV(v);
+        if (k === 'MIC_GAIN' && sv < STATE_VERSION)
+            v = Math.min(MAX_INPUT_GAIN, Math.round(v * INPUT_GAIN_BOOST * 10) / 10);
         config[k] = v;
     }
 }
 
 function applyState (s) {
     if (!s) return;
-    applyConfigFromState(s.config, !(Number(s.version) >= STATE_VERSION));
+    applyConfigFromState(s.config, s.version);
     if (s.mode && RIGS[s.mode]) {
         currentMode = s.mode;
         document.querySelectorAll('#modes button').forEach(b =>
@@ -4858,8 +4865,8 @@ function recallPreset (p) {
     if (!p || !p.state) return;
     applyState(p.state);
     applyMode(currentMode);            // rebuild rig + voices for the preset's mode
-    // applyMode resets the 4 sim keys — restore exact values (and migrate old exposure)
-    applyConfigFromState(p.state.config, !(Number(p.state.version) >= STATE_VERSION));
+    // applyMode resets the 4 sim keys — restore exact values (and migrate old states)
+    applyConfigFromState(p.state.config, p.state.version);
     clampConfigToControls();
     buildBandsSection();
     buildVocalSection();
@@ -5054,7 +5061,7 @@ function outApplyState (s) {
     applyState(s);
     if (modeChanged) {
         applyMode(currentMode);          // rebuild rig; then restore exact sim keys
-        applyConfigFromState(s.config, !(Number(s.version) >= STATE_VERSION));
+        applyConfigFromState(s.config, s.version);
     }
     clampConfigToControls();
     applyFilterStrength();
