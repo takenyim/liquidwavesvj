@@ -1659,7 +1659,8 @@ function step (dt) {
     gl.uniform2f(vorticityProgram.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
     gl.uniform1i(vorticityProgram.uniforms.uVelocity, velocity.read.attach(0));
     gl.uniform1i(vorticityProgram.uniforms.uCurl, curl.attach(1));
-    gl.uniform1f(vorticityProgram.uniforms.curl, config.CURL);
+    gl.uniform1f(vorticityProgram.uniforms.curl,
+                config.CURL * (1 + bpmBreathWave() * BPM_BREATH_CURL_DEPTH));
     gl.uniform1f(vorticityProgram.uniforms.dt, dt);
     blit(velocity.write);
     velocity.swap();
@@ -1799,6 +1800,51 @@ function bpmGate () {
     return t * t * (3 - 2 * t);   // smoothstep, no hard jumps
 }
 
+/* BPM feel is physical rather than a full-screen exposure flicker:
+   - breath: a 4-beat outward/inward puff through the velocity field plus
+     a gentle vorticity swell;
+   - pulse: a one-shot radial velocity kick (no dye), with a tiny glow only. */
+const BPM_BREATH_CURL_DEPTH = 0.38;
+const BPM_BREATH_FORCE = 1200;
+const BPM_PULSE_FORCE = 420;
+const BPM_PULSE_GLOW = 0.06;
+function bpmBreathWave () {
+    if (!config.BPM_FOLLOW || beat.confidence <= 0.25 || !config.BPM_BREATH) return 0;
+    const phase = ((beat.beatCount + beat.phase) / 4) % 1;
+    return config.BPM_BREATH * bpmGate() * Math.sin(phase * Math.PI * 2);
+}
+function bpmBreathForce (dt) {
+    const wave = bpmBreathWave();
+    if (Math.abs(wave) < 0.002) return;
+    const aspect = canvas.width / canvas.height;
+    const n = 8, radius = 0.19, amount = wave * BPM_BREATH_FORCE * dt;
+    const zero = { r: 0, g: 0, b: 0 };
+    for (let k = 0; k < n; k++) {
+        const a = k / n * Math.PI * 2;
+        splat(0.5 + Math.cos(a) * radius / aspect, 0.5 + Math.sin(a) * radius,
+              Math.cos(a) * amount, Math.sin(a) * amount, zero, 3.6, 1.0);
+    }
+}
+function bpmPulseImpulse (drive, barOnset) {
+    if (!(drive > 0.001)) return;
+    const aspect = canvas.width / canvas.height;
+    const n = 12, radius = 0.065;
+    const angle0 = ((beat.beatCount || 1) % 16) * 0.13;
+    const amount = BPM_PULSE_FORCE * drive;
+    const swirl = barOnset ? 0.30 : -0.20;
+    const zero = { r: 0, g: 0, b: 0 };
+    for (let k = 0; k < n; k++) {
+        const a = angle0 + k / n * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        // Slightly uneven lobes/radius: more like a breathing membrane,
+        // less like a perfect target ring stamped over the picture.
+        const lobe = 0.68 + 0.32 * Math.sin(a * 3 + beat.beatCount * 1.37);
+        const rr = radius * (0.86 + 0.14 * Math.sin(a * 2 + beat.beatCount * 0.71));
+        splat(0.5 + ca * rr / aspect, 0.5 + sa * rr,
+              (ca - sa * swirl) * amount * lobe, (sa + ca * swirl) * amount * lobe, zero, 2.4, 1.0);
+    }
+}
+
 const EXPOSURE_BASE = 0.18;       // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
 const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migration
 /* Per-mode mean-luminance calibration measured at 1280x800 with the built-in
@@ -1819,11 +1865,8 @@ function modeBrightness () {
     return gain;
 }
 function bpmExposure () {
-    let e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2) * modeBrightness();
-    if (config.BPM_FOLLOW && beat.confidence > 0.25) {
-        e *= 1 + config.BPM_BREATH * bpmGate() * 0.35 * Math.sin(beat.phase * Math.PI * 2);
-    }
-    return e * (1 + beatFlash * 0.6);
+    const e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2) * modeBrightness();
+    return e * (1 + beatGlow * BPM_PULSE_GLOW);
 }
 
 function render () {
@@ -2245,10 +2288,10 @@ function binOf (hz) {
 }
 
 /* ================================================================
-   Real-time BPM — estimates tempo from beat onsets, tracks a
-   smoothed phase, and predicts the next beat. Two knobs use it:
-   BPM_BREATH (a continuous breathing sway) and BPM_PULSE (a sharp
-   flash on every beat, stronger on the bar).
+   Real-time BPM estimates tempo from beat onsets, tracks a smoothed
+   phase, and predicts the next beat. BPM_BREATH drives a slow flow
+   breath (vorticity swell + radial velocity puff); BPM_PULSE drives a
+   radial velocity impact with a very small glow (no whole-screen flash).
    ================================================================ */
 const beat = {
     bpm: 0,            // estimated tempo
@@ -2261,7 +2304,7 @@ const beat = {
     lastBeatAt: 0,     // timestamp anchor for the phase
 };
 const beatTimes = [];   // recent onset timestamps for interval stats
-let beatFlash = 0;      // decaying 0..1 flash driven by beat ticks
+let beatGlow = 0;       // tiny residual highlight envelope (BPM_PULSE)
 let lastBackboneAt = -Infinity;  // last kick/snare onset fed into beatTimes
 
 function updateBpm (dt, now) {
@@ -4196,8 +4239,13 @@ function frame () {
     updateBpm(dt, simTime);
     const frameBeatOnset = beat.beatOnset;
     const frameBarOnset = beat.barOnset;
-    if (frameBeatOnset) beatFlash = Math.min(1, beatFlash + (frameBarOnset ? 0.7 : 0.4) * config.BPM_PULSE);
-    beatFlash *= Math.exp(-dt * 3);
+    if (frameBeatOnset) {
+        // Accent from actual incoming energy, not a fixed metronome flash.
+        const pulse = config.BPM_PULSE * bpmGate() * (frameBarOnset ? 1 : 0.62);
+        beatGlow = Math.min(1, beatGlow + pulse);
+        bpmPulseImpulse(pulse, frameBarOnset);
+    }
+    beatGlow *= Math.exp(-dt * 5);
     beat.beatOnset = false;
     beat.barOnset = false;
     updateVocal(dt);
@@ -4230,6 +4278,7 @@ function frame () {
     if (silenceTime < config.SLEEP_DELAY) RIGS[currentMode].update(dt, simTime);
     vocalDraw(dt);
 
+    bpmBreathForce(dt);
     step(dt * Math.max(0.1, config.FLOW_SPEED));
     render();
     drawLanes();
@@ -4437,8 +4486,8 @@ const TIPS = {
     'Release (ms)': ['Envelope fall time.', '包络释放（下降）时间。'],
     'Layer density': ['Overall density of the vocal layer.', '人声图层的整体浓度。'],
     'Vocal boost': ['Brightness boost of the vocal layer over the bands.', '人声层相对频段背景的亮度增益。'],
-    'BPM breath': ['How strongly the picture breathes with the beat.', '画面随节拍呼吸(亮度起伏)的强度。'],
-    'BPM pulse': ['How strong the flash on each beat is.', '每个节拍闪光脉冲的强度。'],
+    'BPM breath': ['How strongly the flow expands and draws back on a four-beat breath.', '流场随四拍周期向外膨胀、向内回吸的呼吸强度。'],
+    'BPM pulse': ['Strength of the radial fluid kick sent out on each pulse beat.', '每个脉冲拍从中心推出一圈流体冲击波的强度。'],
     'BPM every': ['Flash once every N beats.', '每隔多少拍触发一次闪光脉冲。'],
     'BPM gate': ['Minimum energy (loudness) needed to activate the breathing.', '激活呼吸所需的最低能量(音量)阈值。'],
     'Width': ['Thickness of the stroke or element.', '笔触或元素的粗细。'],
