@@ -1796,7 +1796,8 @@ function bpmGate () {
     return t * t * (3 - 2 * t);   // smoothstep, no hard jumps
 }
 
-const EXPOSURE_BASE = 0.1;   // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
+const EXPOSURE_BASE = 0.125;      // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
+const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migration
 function bpmExposure () {
     let e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2);
     if (config.BPM_FOLLOW && beat.confidence > 0.25) {
@@ -4877,7 +4878,7 @@ function saveSettings () {
 function legacyExposureToEV (raw) {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULTS.EXPOSURE;
     if (raw <= 0) return -2;
-    return Math.max(-2, Math.min(2, 2 * Math.log2(raw / EXPOSURE_BASE)));
+    return Math.max(-2, Math.min(2, 2 * Math.log2(raw / LEGACY_EXPOSURE_BASE)));
 }
 
 function applyConfigFromState (c, legacyExposure) {
