@@ -639,7 +639,7 @@
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Exposure">Exposure</span><span class="ctrl-value" data-value="EXPOSURE"></span></div>
-                <input type="range" min="0" max="0.4" step="0.02" data-config="EXPOSURE" data-tip="Exposure">
+                <input type="range" min="-2" max="2" step="0.05" data-config="EXPOSURE" data-tip="Exposure">
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Contrast">Contrast</span><span class="ctrl-value" data-value="CONTRAST"></span></div>
@@ -873,7 +873,7 @@ const DEFAULTS = {
     HUE_SHIFT: 0,
     SATURATION: 1,
     INTENSITY: 1,
-    EXPOSURE: 0.1,
+    EXPOSURE: 0,
     CONTRAST: 1,
     BG_COLOR: '#000000',
     VOCAL_ON: 1,
@@ -899,6 +899,7 @@ let currentLang = 'en';
 const STORAGE_KEY = 'yimswavevj-v1';
 const LEGACY_STORAGE_KEY = 'swirl-core-v1';   // pre-rename settings, read once as fallback
 const PRESETS_KEY = 'yimswavevj-presets-v1';
+const STATE_VERSION = 2;                       // v2: EXPOSURE is EV offset (-2..+2), not raw multiplier
 
 /* ================================================================
    WebGL context
@@ -1696,8 +1697,9 @@ function bpmGate () {
     return t * t * (3 - 2 * t);   // smoothstep, no hard jumps
 }
 
+const EXPOSURE_BASE = 0.1;   // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
 function bpmExposure () {
-    let e = config.EXPOSURE;
+    let e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2);
     if (config.BPM_FOLLOW && beat.confidence > 0.25) {
         e *= 1 + config.BPM_BREATH * bpmGate() * 0.35 * Math.sin(beat.phase * Math.PI * 2);
     }
@@ -4287,7 +4289,7 @@ const I18N_ZH = {
 /* One-line hover hints for every slider — bilingual (English / 中文). */
 const TIPS = {
     'Flow speed': ['Overall speed of the fluid flow.', '流体整体流动的速度。'],
-    'Exposure': ['Brightness of the final image.', '最终画面的整体亮度。'],
+    'Exposure': ['Exposure offset: 0 = base, -2 = half brightness, +2 = twice.', '曝光偏移：0 为基准，-2 为一半亮度，+2 为两倍亮度。'],
     'Contrast': ['Tonal contrast between light and dark.', '画面明暗的对比程度。'],
     'Splat radius': ['Size of each dye splat.', '每次注入墨滴的大小。'],
     'Vorticity': ['How strongly the fluid swirls.', '流体卷曲、旋涡的强度。'],
@@ -4690,12 +4692,15 @@ function formatValue (key, v) {
     if (NEEDS_REINIT.includes(key)) return String(v);
     if (key === 'CURL' || key === 'COMPRESSION' || key === 'FILTER_STRENGTH') return String(Math.round(v));
     if (key === 'LANE_LEASH' || key === 'SLEEP_DELAY') return String(v);
+    if (key === 'EXPOSURE') {
+        const rounded = Math.round(Number(v) * 100) / 100;
+        return (rounded > 0 ? '+' : '') + String(rounded);
+    }
     return Number(v).toFixed(2);
 }
 
-/* Persisted/imported configs may predate a slider range change (EXPOSURE
-   used to default to 1, now the slider tops out at 0.4). Clamp to the
-   actual control range so config, slider and readout always agree. */
+/* Persisted/imported configs may predate a slider range change. Clamp to
+   the actual control range so config, slider and readout always agree. */
 function clampConfigToControls () {
     document.querySelectorAll('input[type="range"][data-config]').forEach(el => {
         const key = el.dataset.config;
@@ -4753,6 +4758,7 @@ function bindPanel () {
 
 function currentState () {
     return {
+        version: STATE_VERSION,
         config, mode: currentMode, filter: currentFilter, lang: currentLang,
         assignments, bandCfg, effectParams: liveParams,
         vocalFx: { name: vocalFx.name, params: vocalFx.params },
@@ -4765,12 +4771,29 @@ function saveSettings () {
     linkBroadcastState();
 }
 
+/* v1 stored EXPOSURE as a raw multiplier (old default 0.1, clamped to 0.4).
+   v2 uses an EV-style offset around the old default look: 0 keeps the old
+   0.1 multiplier, +2 doubles it and -2 halves it. Convert old saved states
+   and old preset files to the EV scale so upgrading does not go dark. */
+function legacyExposureToEV (raw) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULTS.EXPOSURE;
+    if (raw <= 0) return -2;
+    return Math.max(-2, Math.min(2, 2 * Math.log2(raw / EXPOSURE_BASE)));
+}
+
+function applyConfigFromState (c, legacyExposure) {
+    if (!c) return;
+    for (const k of Object.keys(DEFAULTS)) {
+        if (typeof c[k] !== typeof DEFAULTS[k]) continue;
+        let v = c[k];
+        if (k === 'EXPOSURE' && legacyExposure) v = legacyExposureToEV(v);
+        config[k] = v;
+    }
+}
+
 function applyState (s) {
     if (!s) return;
-    if (s.config) {
-        for (const k of Object.keys(DEFAULTS))
-            if (typeof s.config[k] === typeof DEFAULTS[k]) config[k] = s.config[k];
-    }
+    applyConfigFromState(s.config, !(Number(s.version) >= STATE_VERSION));
     if (s.mode && RIGS[s.mode]) {
         currentMode = s.mode;
         document.querySelectorAll('#modes button').forEach(b =>
@@ -4834,9 +4857,8 @@ function recallPreset (p) {
     if (!p || !p.state) return;
     applyState(p.state);
     applyMode(currentMode);            // rebuild rig + voices for the preset's mode
-    if (p.state.config)                // applyMode resets the 4 sim keys — restore exact values
-        for (const k of Object.keys(DEFAULTS))
-            if (typeof p.state.config[k] === typeof DEFAULTS[k]) config[k] = p.state.config[k];
+    // applyMode resets the 4 sim keys — restore exact values (and migrate old exposure)
+    applyConfigFromState(p.state.config, !(Number(p.state.version) >= STATE_VERSION));
     clampConfigToControls();
     buildBandsSection();
     buildVocalSection();
@@ -5031,8 +5053,7 @@ function outApplyState (s) {
     applyState(s);
     if (modeChanged) {
         applyMode(currentMode);          // rebuild rig; then restore exact sim keys
-        if (s.config) for (const k of Object.keys(DEFAULTS))
-            if (typeof s.config[k] === typeof DEFAULTS[k]) config[k] = s.config[k];
+        applyConfigFromState(s.config, !(Number(s.version) >= STATE_VERSION));
     }
     clampConfigToControls();
     applyFilterStrength();
