@@ -1702,8 +1702,25 @@ function bpmGate () {
 
 const EXPOSURE_BASE = 0.18;       // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
 const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migration
+/* Per-mode mean-luminance calibration measured at 1280x800 with the built-in
+   audio fixture (default settings). BANDS is the reference look. RANDOM
+   follows the sub-mode it is currently showing so its hops don't jump in
+   apparent brightness; its extra 0.90 accounts for the periodic rig reset
+   and restart ramp during hops. */
+const MODE_BRIGHTNESS = Object.freeze({
+    BANDS: 1.000, SMOKE: 1.250, INK: 0.305, RAINBOW: 1.080, VORTEX: 0.266,
+    PULSE: 0.979, NEBULA: 0.285, TIDE: 0.650, MIX: 0.860, RANDOM: 0.900,
+});
+function activeBrightnessMode () {
+    return currentMode === 'RANDOM' && rig && rig.randMode ? rig.randMode : currentMode;
+}
+function modeBrightness () {
+    let gain = MODE_BRIGHTNESS[activeBrightnessMode()] || 1;
+    if (currentMode === 'RANDOM') gain *= MODE_BRIGHTNESS.RANDOM;
+    return gain;
+}
 function bpmExposure () {
-    let e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2);
+    let e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2) * modeBrightness();
     if (config.BPM_FOLLOW && beat.confidence > 0.25) {
         e *= 1 + config.BPM_BREATH * bpmGate() * 0.35 * Math.sin(beat.phase * Math.PI * 2);
     }
