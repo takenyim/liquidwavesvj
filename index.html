@@ -1370,6 +1370,16 @@ const displayShader = compileShader(gl.FRAGMENT_SHADER, `
         c += uBgColor + texture2D(uBg, vUv).rgb * uHasBg;
         c *= uExposure;
         c = (c - 0.5) * uContrast + 0.5;
+        c = max(c, vec3(0.0));
+        // Comfort shoulder: leave the mid-tones alone, preserve hue, and
+        // smoothly roll the brightest peaks below 1.0 instead of hard clipping
+        // additive dye to flat white. This mostly affects highlight pixels.
+        float peak = max(c.r, max(c.g, c.b));
+        const float knee = 0.78;
+        if (peak > knee) {
+            float rolled = knee + (1.0 - knee) * (1.0 - exp(-(peak - knee) / (1.0 - knee)));
+            c *= rolled / peak;
+        }
 
         gl_FragColor = vec4(c, 1.0);
     }
@@ -1405,6 +1415,12 @@ const asciiShader = compileShader(gl.FRAGMENT_SHADER, `
         col += uBgColor + texture2D(uBg, cellCenter).rgb * uHasBg;
         col *= uExposure;
         col = max((col - 0.5) * uContrast + 0.5, 0.0);
+        float peak = max(col.r, max(col.g, col.b));
+        const float knee = 0.78;
+        if (peak > knee) {
+            float rolled = knee + (1.0 - knee) * (1.0 - exp(-(peak - knee) / (1.0 - knee)));
+            col *= rolled / peak;
+        }
         float lum = clamp(dot(col, vec3(0.299, 0.587, 0.114)) * 1.7, 0.0, 1.0);
         float idx = floor(lum * (uCount - 1.0) + 0.5);
         vec2 inCell = fract(frag / uCell);
@@ -1767,7 +1783,10 @@ function modeBrightness () {
 }
 function bpmExposure () {
     const e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2) * modeBrightness();
-    return e * (1 + beatGlow * BPM_PULSE_GLOW);
+    // Slow zero-mean comfort arc (24s): visual energy drifts a little instead
+    // of holding one fixed intensity forever. Average brightness is unchanged.
+    const arc = 1 + 0.06 * Math.sin((Date.now() / 1000) * Math.PI * 2 / 24);
+    return e * (1 + beatGlow * BPM_PULSE_GLOW) * arc;
 }
 
 function render () {
