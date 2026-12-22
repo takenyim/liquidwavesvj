@@ -1709,7 +1709,7 @@ const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migra
    and restart ramp during hops. */
 const MODE_BRIGHTNESS = Object.freeze({
     BANDS: 1.000, SMOKE: 1.250, INK: 0.305, RAINBOW: 1.080, VORTEX: 0.266,
-    PULSE: 0.979, NEBULA: 0.285, TIDE: 0.650, MIX: 0.860, RANDOM: 0.900,
+    PULSE: 0.316, NEBULA: 0.285, TIDE: 0.650, MIX: 0.860, RANDOM: 0.900,
 });
 function activeBrightnessMode () {
     return currentMode === 'RANDOM' && rig && rig.randMode ? rig.randMode : currentMode;
@@ -2286,7 +2286,7 @@ function updateAudio (dt, now) {
         const cfg = bandCfg[i];
         if (!cfg.on) { band.level = Math.max(0, band.level - dt); continue; }
 
-        let e;
+        let raw;
         if (i === 0 && audio.kickAnalyser) {
             // kick: time-domain energy (lowpass ~120 Hz) — accurate at low freq
             audio.kickAnalyser.getByteTimeDomainData(audio.kickTime);
@@ -2296,14 +2296,19 @@ function updateAudio (dt, now) {
                 sq += v * v;
             }
             const rms = Math.sqrt(sq / audio.kickTime.length);
-            e = Math.min(1, rms * 9 * cfg.gain * config.MIC_GAIN);
+            raw = rms * 9 * cfg.gain * config.MIC_GAIN;
         } else {
             const lo = binOf(cfg.lo);
             const hi = Math.max(lo + 1, binOf(cfg.hi));
             let sum = 0;
             for (let b = lo; b < hi; b++) sum += audio.freq[b];
-            e = Math.min(1, (sum / (hi - lo) / 255) * cfg.gain * config.MIC_GAIN);
+            raw = (sum / (hi - lo) / 255) * cfg.gain * config.MIC_GAIN;
         }
+
+        // Keep the visual envelope responsive: hard min(1, raw) flattened loud
+        // kick/bass/snare hits (raw can reach 5-6), which also hid their onsets.
+        // Identity below 0.5, then a gentle rational knee that stays in (0,1).
+        const e = raw <= 0.5 ? raw : raw / (raw + 0.5);
 
         // envelope with per-band attack / release (ms)
         const tc = Math.max(1, e > band.level ? cfg.attack : cfg.release);
@@ -2316,18 +2321,19 @@ function updateAudio (dt, now) {
         const avg = h.length ? h.reduce((a, v) => a + v, 0) / h.length : 0;
         const effSens = Math.min(1, config.BEAT_SENS * cfg.sens * 2);
         const mult = 1.7 - 0.55 * effSens;
-        const rising = e - band.prevE > 0.04;   // sharp rising edge (latency compensation)
+        // Detect transients on the uncompressed input, not the soft-kneed level.
+        const rising = raw - band.prevE > 0.04;   // sharp rising edge (latency compensation)
         if (now - band.lastOnset > 0.1 &&
-            ((e > 0.07 && e > avg * mult && e - avg > 0.03) || (rising && e > 0.08))) {
+            ((raw > 0.07 && raw > avg * mult && raw - avg > 0.03) || (rising && raw > 0.08))) {
             band.onset = true;
             // Rising-edge onsets can have e below the recent average; strength
             // is a magnitude, so never let it go negative (negative radius in
             // Thud turns the Gaussian falloff into an overflow → white-out).
-            band.strength = Math.max(0, Math.min(1, (e - avg) * 3));
+            band.strength = Math.max(0, Math.min(1, (raw - avg) * 3));
             band.lastOnset = now;
         }
-        band.prevE = e;
-        h.push(e);
+        band.prevE = raw;
+        h.push(raw);
         if (h.length > 24) h.shift();
 
         levelSum += band.level * (i < 2 ? 1.6 : 1.0);
