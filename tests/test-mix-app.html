@@ -614,7 +614,7 @@
         </div>
 
         <div class="footer-left">52&deg;30'N 13&deg;24'E</div>
-        <div class="footer-center" id="fps-display">-- FPS</div>
+        <div class="footer-center" id="fps-display">-- FPS · -- ms</div>
         <div class="mic-status">
             <span id="mic-label">OFF</span>
             <span class="mic-dot" id="mic-dot"></span>
@@ -4119,7 +4119,7 @@ let bpmShown = -1;
 let levelShown = -1;
 let fpsWindowStart = performance.now();
 let fpsFrames = 0;
-let fpsShown = -1;
+let fpsShown = '';
 document.addEventListener('visibilitychange', () => {
     fpsWindowStart = performance.now();
     fpsFrames = 0;
@@ -4150,12 +4150,14 @@ function frame () {
         fpsFrames = 1;             // ignore a sleep/background gap
     } else if (fpsElapsed >= 500) {
         const fps = Math.round(fpsFrames * 1000 / fpsElapsed);
+        const frameMs = fpsElapsed / fpsFrames;
         fpsFrames = 0;
         fpsWindowStart = now;
-        if (fps !== fpsShown) {
-            fpsShown = fps;
+        const label = fps + ' FPS · ' + frameMs.toFixed(1) + ' ms';
+        if (label !== fpsShown) {
+            fpsShown = label;
             const el = document.getElementById('fps-display');
-            if (el) el.textContent = fps + ' FPS';
+            if (el) el.textContent = label;
         }
     }
 
