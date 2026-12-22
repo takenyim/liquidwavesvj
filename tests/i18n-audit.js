@@ -33,6 +33,13 @@ for (const regName of ['EFFECTS', 'VOCAL_EFFECTS']) {
 }
 regKeys.forEach(k => add(k, 'effect-name'));
 
+// 4b. band names: setAttribute('data-i18n', def.name) reads names from BANDS
+const bandsStart = html.indexOf('const BANDS = [');
+if (bandsStart >= 0) {
+    const bandsBody = html.slice(bandsStart, html.indexOf('];', bandsStart));
+    for (const m of bandsBody.matchAll(/\{\s*name:\s*'([^']+)'/g)) add(m[1], 'band-name');
+}
+
 // 5. I18N_ZH table
 const zhStart = html.indexOf('const I18N_ZH = {');
 const zhEnd = html.indexOf('};', zhStart);

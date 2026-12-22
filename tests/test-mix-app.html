@@ -92,6 +92,13 @@
     .modes button.active, .filters button.active {
         color: var(--on-dark); border-bottom-color: var(--ash);
     }
+    /* Mid-width screens: the right-aligned mode row reaches the center
+       (especially with wider English labels). Park the readouts below
+       the filters so they never cover a button; 1920px+ has room at top. */
+    @media (max-width: 1919px) {
+        .bpm-display { top: 90px; }
+        .level-display { top: 112px; }
+    }
 
     /* ---------- footer ---------- */
     .footer-left, .footer-center, .mic-status {
@@ -607,7 +614,7 @@
         </div>
 
         <div class="footer-left">52&deg;30'N 13&deg;24'E</div>
-        <div class="footer-center">+ 2026</div>
+        <div class="footer-center" id="fps-display">-- FPS</div>
         <div class="mic-status">
             <span id="mic-label">OFF</span>
             <span class="mic-dot" id="mic-dot"></span>
@@ -1180,6 +1187,7 @@ const splatShader = compileShader(gl.FRAGMENT_SHADER, `
     uniform vec2 point;
     uniform float radius;
     uniform float laneTag;
+    uniform float uSplatMax;
     void main () {
         vec2 p = vUv - point.xy;
         p.x *= aspectRatio;
@@ -1188,7 +1196,7 @@ const splatShader = compileShader(gl.FRAGMENT_SHADER, `
         vec4 base = texture2D(uTarget, vUv);
         // dye alpha carries the home-lane tag (lane center y); 1.0 = free
         float a = laneTag < 0.0 ? base.a : mix(base.a, laneTag, min(1.0, falloff * 1.5));
-        gl_FragColor = vec4(base.rgb + splat, a);
+        gl_FragColor = vec4(clamp(base.rgb + splat, vec3(-uSplatMax), vec3(uSplatMax)), a);
     }
 `);
 
@@ -1875,24 +1883,53 @@ function correctRadius (radius) {
     return radius;
 }
 
+/* Continuous effects emit every frame. Their color/velocity must be an
+   amount-per-second (multiplied by dt by the caller), otherwise the dye
+   accumulates ~60x too fast and overflows half-float to white, then NaN
+   (black). One-shot triggers/pointer splats keep gain 1. */
+const SPLAT_VELOCITY_LIMIT = 4000.0;
+const SPLAT_DYE_LIMIT = 4.0;
+const SPLAT_TUNING = {
+    bandColorRate: 1.0, bandVelRate: 1.0,
+    vocalColorRate: 0.3, vocalVelRate: 0.3,
+    bandTriggerColor: 1.0, bandTriggerVel: 1.0,
+    vocalTriggerColor: 0.5, vocalTriggerVel: 0.5,
+};
+let splatGain = 1;
+let splatVelocityGain = 1;
 function splat (x, y, dx, dy, color, radiusScale = 1, laneTag = 1.0, layer = null) {
+    if (splatGain !== 1) color = scaleColor(color, splatGain);
+    if (splatVelocityGain !== 1) { dx *= splatVelocityGain; dy *= splatVelocityGain; }
+    const ac = applyArt(color);
+    const hasVelocity = dx !== 0 || dy !== 0;
+    const hasDye = Number.isFinite(ac.r) && Number.isFinite(ac.g) && Number.isFinite(ac.b) &&
+                   (ac.r !== 0 || ac.g !== 0 || ac.b !== 0);
+    if (!hasVelocity && !hasDye) return;
     splatProgram.bind();
-    gl.uniform1i(splatProgram.uniforms.uTarget, velocity.read.attach(0));
     gl.uniform1f(splatProgram.uniforms.aspectRatio, canvas.width / canvas.height);
     gl.uniform2f(splatProgram.uniforms.point, x, y);
-    gl.uniform3f(splatProgram.uniforms.color, dx, dy, 0.0);
-    gl.uniform1f(splatProgram.uniforms.radius, correctRadius(config.SPLAT_RADIUS / 100.0 * radiusScale));
+    const safeRadius = Number.isFinite(radiusScale) ? Math.max(0.01, Math.min(10, radiusScale)) : 1;
+    gl.uniform1f(splatProgram.uniforms.radius, correctRadius(config.SPLAT_RADIUS / 100.0 * safeRadius));
     gl.uniform1f(splatProgram.uniforms.laneTag, laneTag);
-    blit(velocity.write);
-    velocity.swap();
+    // Color-only trail splats need no velocity pass; skipping the thousands of
+    // no-op velocity ping-pongs also keeps the fluid solver well-behaved.
+    if (hasVelocity) {
+        gl.uniform1i(splatProgram.uniforms.uTarget, velocity.read.attach(0));
+        gl.uniform3f(splatProgram.uniforms.color, dx, dy, 0.0);
+        gl.uniform1f(splatProgram.uniforms.uSplatMax, SPLAT_VELOCITY_LIMIT);
+        blit(velocity.write);
+        velocity.swap();
+    }
 
     // dye goes to the main field, or to the voice-only top layer
-    const dst = layer === 'vocal' ? vocalDye : dye;
-    gl.uniform1i(splatProgram.uniforms.uTarget, dst.read.attach(0));
-    const ac = applyArt(color);
-    gl.uniform3f(splatProgram.uniforms.color, ac.r, ac.g, ac.b);
-    blit(dst.write);
-    dst.swap();
+    if (hasDye) {
+        const dst = layer === 'vocal' ? vocalDye : dye;
+        gl.uniform1i(splatProgram.uniforms.uTarget, dst.read.attach(0));
+        gl.uniform3f(splatProgram.uniforms.color, ac.r, ac.g, ac.b);
+        gl.uniform1f(splatProgram.uniforms.uSplatMax, SPLAT_DYE_LIMIT);
+        blit(dst.write);
+        dst.swap();
+    }
 }
 
 /* ================================================================
@@ -2197,24 +2234,34 @@ const beat = {
     confidence: 0,     // 0..1 how reliable the estimate is
     beatOnset: false,  // predicted beat tick (this frame)
     barOnset: false,   // downbeat (bar start) tick
-    beatCount: 0,      // beat index within the bar (0..3)
+    beatCount: 0,      // beats since the estimate started
     lastBeatAt: 0,     // timestamp anchor for the phase
 };
 const beatTimes = [];   // recent onset timestamps for interval stats
 let beatFlash = 0;      // decaying 0..1 flash driven by beat ticks
+let lastBackboneAt = -Infinity;  // last kick/snare onset fed into beatTimes
 
 function updateBpm (dt, now) {
     if (IS_OUT) return;   // output window: beat state arrives over the live link
     beat.beatOnset = false;
     beat.barOnset = false;
 
-    // one timestamp per frame (not per band) keeps the interval stats clean
-    let fed = false;
-    for (const i of [0, 2, 1, 3, 4, 5, 6]) {
-        const b = audio.bands[i];
-        if (b && b.onset) { fed = true; break; }
+    // Kick/snare are the rhythm backbone. Other bands are only a fallback
+    // for sources with no kick/snare (e.g. MIDI melodies), because hats and
+    // cymbal onsets arrive faster than the 0.2 s BPM interval on test mixes.
+    const backbone = !!(audio.bands[0] && audio.bands[0].onset) ||
+                     !!(audio.bands[2] && audio.bands[2].onset);
+    if (backbone) lastBackboneAt = now;
+    let fed = backbone;
+    if (!fed && now - lastBackboneAt > 1.5) {
+        for (const i of [1, 3, 4, 5, 6]) {
+            if (audio.bands[i] && audio.bands[i].onset) { fed = true; break; }
+        }
     }
-    if (fed) beatTimes.push(now);
+    // One timestamp per frame, with a short refractory gap: closely-spaced
+    // off-beats must not flood the interval history.
+    if (fed && (!beatTimes.length || now - beatTimes[beatTimes.length - 1] >= 0.2))
+        beatTimes.push(now);
 
     // rhythm broke: reset the estimator so a new song starts fresh
     if (beatTimes.length && now - beatTimes[beatTimes.length - 1] > 2.5) {
@@ -2241,8 +2288,11 @@ function updateBpm (dt, now) {
         for (const d of ivs) if (Math.abs(d - med) < med * 0.3) { sum += d; cnt++; }
         let interval = sum / cnt;
         let bpm = 60 / interval;
-        while (bpm > 180) bpm /= 2;   // resolve double-time ambiguity
-        while (bpm < 70) bpm *= 2;    // and half-time
+        // Resolve double/half-time ambiguity, with a small tolerance so
+        // frame-quantised 70/180 BPM stems don't flip octave at the boundary.
+        while (bpm > 180 * 1.01) bpm /= 2;
+        while (bpm < 70 / 1.01) bpm *= 2;
+        bpm = Math.min(180, Math.max(70, bpm));
         interval = 60 / bpm;
         beat.bpm += (bpm - beat.bpm) * (beat.bpm === 0 ? 1 : 0.15);
         beat.interval = interval;
@@ -2259,7 +2309,7 @@ function updateBpm (dt, now) {
         while (ph >= 1) {
             ph -= 1;
             beat.lastBeatAt += period;
-            beat.beatCount = (beat.beatCount + 1) % 8;
+            beat.beatCount++;
             if (beat.beatCount % every === 0) beat.beatOnset = true;
             if (beat.beatCount % 4 === 0) beat.barOnset = true;
         }
@@ -2346,7 +2396,10 @@ function updateAudio (dt, now) {
         if (now - band.lastOnset > 0.1 &&
             ((e > 0.07 && e > avg * mult && e - avg > 0.03) || (rising && e > 0.08))) {
             band.onset = true;
-            band.strength = Math.min(1, (e - avg) * 3);
+            // Rising-edge onsets can have e below the recent average; strength
+            // is a magnitude, so never let it go negative (negative radius in
+            // Thud turns the Gaussian falloff into an overflow → white-out).
+            band.strength = Math.max(0, Math.min(1, (e - avg) * 3));
             band.lastOnset = now;
         }
         band.prevE = e;
@@ -2837,8 +2890,16 @@ function vocalDraw (dt) {
     if (!vocalVoice) rebuildVocalVoice();
     if (vocal.env > 0.02 && config.VOCAL_ON) {
         const y = vocalY();
+        splatGain = dt * SPLAT_TUNING.vocalColorRate;
+        splatVelocityGain = dt * SPLAT_TUNING.vocalVelRate;
         vocalVoice.update(dt, vocal.env, y, vocal.level, simTime);
-        if (vocal.onset) vocalVoice.trigger(Math.min(1, vocal.level + 0.3), y, vocal.env);
+        if (vocal.onset) {
+            splatGain = SPLAT_TUNING.vocalTriggerColor;
+            splatVelocityGain = SPLAT_TUNING.vocalTriggerVel;
+            vocalVoice.trigger(Math.min(1, vocal.level + 0.3), y, vocal.env);
+        }
+        splatGain = 1;
+        splatVelocityGain = 1;
     }
     vocal.onset = false;
 }
@@ -3603,8 +3664,16 @@ RIGS.BANDS = {
         for (let i = 0; i < NUM_BANDS; i++) {
             const band = audio.bands[i], v = voices[i];
             if (!v) continue;
-            if (band.onset) v.trigger(band.strength);
+            if (band.onset) {
+                splatGain = SPLAT_TUNING.bandTriggerColor;
+                splatVelocityGain = SPLAT_TUNING.bandTriggerVel;
+                v.trigger(band.strength);
+            }
+            splatGain = dt * SPLAT_TUNING.bandColorRate;
+            splatVelocityGain = dt * SPLAT_TUNING.bandVelRate;
             v.update(dt, band, t);
+            splatGain = 1;
+            splatVelocityGain = 1;
         }
     },
 };
@@ -4048,6 +4117,13 @@ let lastTime = performance.now();
 let silenceTime = 0;
 let bpmShown = -1;
 let levelShown = -1;
+let fpsWindowStart = performance.now();
+let fpsFrames = 0;
+let fpsShown = -1;
+document.addEventListener('visibilitychange', () => {
+    fpsWindowStart = performance.now();
+    fpsFrames = 0;
+});
 
 function resizeCanvas () {
     const w = Math.floor(canvas.clientWidth * Math.min(window.devicePixelRatio, 2));
@@ -4067,16 +4143,34 @@ function frame () {
     dt = Math.min(dt, 1 / 30);
     simTime += dt;
 
+    fpsFrames++;
+    const fpsElapsed = now - fpsWindowStart;
+    if (fpsElapsed > 2000) {
+        fpsWindowStart = now;
+        fpsFrames = 1;             // ignore a sleep/background gap
+    } else if (fpsElapsed >= 500) {
+        const fps = Math.round(fpsFrames * 1000 / fpsElapsed);
+        fpsFrames = 0;
+        fpsWindowStart = now;
+        if (fps !== fpsShown) {
+            fpsShown = fps;
+            const el = document.getElementById('fps-display');
+            if (el) el.textContent = fps + ' FPS';
+        }
+    }
+
     if (resizeCanvas()) initFramebuffers();
 
     updateAudio(dt, simTime);
     updateBpm(dt, simTime);
-    if (beat.beatOnset) beatFlash = Math.min(1, beatFlash + (beat.barOnset ? 0.7 : 0.4) * config.BPM_PULSE);
+    const frameBeatOnset = beat.beatOnset;
+    const frameBarOnset = beat.barOnset;
+    if (frameBeatOnset) beatFlash = Math.min(1, beatFlash + (frameBarOnset ? 0.7 : 0.4) * config.BPM_PULSE);
     beatFlash *= Math.exp(-dt * 3);
     beat.beatOnset = false;
     beat.barOnset = false;
     updateVocal(dt);
-    linkBroadcastAudio();
+    linkBroadcastAudio(frameBeatOnset, frameBarOnset, frameBeatOnset || frameBarOnset);
     const shown = (beat.bpm > 0 && beat.confidence > 0.25) ? Math.round(beat.bpm) : -1;
     if (shown !== bpmShown) {
         bpmShown = shown;
@@ -4179,6 +4273,7 @@ const I18N_ZH = {
     'Bass': '贝斯',
     'Snare': '军鼓',
     'Mid': '旋律',
+    'Presence': '中高频',
     'Vocal': '人声',
     'Hat': '踩镲',
     'Air': '镲片',
@@ -4695,7 +4790,24 @@ function formatValue (key, v) {
     return Number(v).toFixed(2);
 }
 
+/* Persisted/imported configs may predate a slider range change (EXPOSURE
+   used to default to 1, now the slider tops out at 0.4). Clamp to the
+   actual control range so config, slider and readout always agree. */
+function clampConfigToControls () {
+    document.querySelectorAll('input[type="range"][data-config]').forEach(el => {
+        const key = el.dataset.config;
+        if (typeof config[key] !== 'number' || !Number.isFinite(config[key])) {
+            if (typeof DEFAULTS[key] === 'number') config[key] = DEFAULTS[key];
+            return;
+        }
+        const min = parseFloat(el.min), max = parseFloat(el.max);
+        if (Number.isFinite(min) && config[key] < min) config[key] = min;
+        if (Number.isFinite(max) && config[key] > max) config[key] = max;
+    });
+}
+
 function refreshPanel () {
+    clampConfigToControls();
     document.querySelectorAll('[data-config]').forEach(el => {
         const key = el.dataset.config;
         el.value = config[key];
@@ -4790,6 +4902,7 @@ function applyState (s) {
         vocalFx.params = Object.assign(vocalFxDefaults(vocalFx.name), s.vocalFx.params || {});
         rebuildVocalVoice();
     }
+    clampConfigToControls();
 }
 
 function loadSettings () {
@@ -4821,6 +4934,7 @@ function recallPreset (p) {
     if (p.state.config)                // applyMode resets the 4 sim keys — restore exact values
         for (const k of Object.keys(DEFAULTS))
             if (typeof p.state.config[k] === typeof DEFAULTS[k]) config[k] = p.state.config[k];
+    clampConfigToControls();
     buildBandsSection();
     buildVocalSection();
     buildBpmSection();
@@ -4971,10 +5085,10 @@ function linkBroadcastState () {
     if (!link || IS_OUT) return;
     link.postMessage({ t: 'state', s: currentState() });
 }
-function linkBroadcastAudio () {
+function linkBroadcastAudio (beatOnset = beat.beatOnset, barOnset = beat.barOnset, force = false) {
     if (!link || IS_OUT) return;
     const now = performance.now();
-    if (now - lastAudioSent < 15) return;   // cap ~60 msgs/s on high-refresh screens
+    if (!force && now - lastAudioSent < 15) return;   // cap ~60 msgs/s on high-refresh screens
     lastAudioSent = now;
     link.postMessage({
         t: 'a',
@@ -4983,7 +5097,7 @@ function linkBroadcastAudio () {
         st: audio.bands.map(b => b.strength),
         al: audio.level,
         vo: [vocal.note, vocalSinging() ? 1 : 0, vocal.level, vocal.onset ? 1 : 0],
-        bt: [beat.bpm, beat.phase, beat.confidence, beat.beatOnset ? 1 : 0, beat.barOnset ? 1 : 0],
+        bt: [beat.bpm, beat.phase, beat.confidence, beatOnset ? 1 : 0, barOnset ? 1 : 0],
     });
 }
 function linkBroadcastBg (url) {
@@ -5017,6 +5131,7 @@ function outApplyState (s) {
         if (s.config) for (const k of Object.keys(DEFAULTS))
             if (typeof s.config[k] === typeof DEFAULTS[k]) config[k] = s.config[k];
     }
+    clampConfigToControls();
     applyFilterStrength();
     updateFilterStrVisibility();
     applyLanguage();
@@ -5119,6 +5234,7 @@ document.getElementById('open-output').addEventListener('click', () => {
    Boot
    ================================================================ */
 loadSettings();
+rebuildVocalVoice();   // initialise vocalFx.params before buildVocalSection reads it
 buildBandsSection();
 buildVocalSection();
 buildBpmSection();

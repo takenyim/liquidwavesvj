@@ -13,6 +13,7 @@ async function run () {
     await new Promise(r => app.addEventListener('load', r, { once: true }));
     await sleep(1500);
     const d = app.contentDocument;
+    const zh = app.contentWindow.eval('I18N_ZH');
     const zhBtn = d.querySelector('.lang-opt[data-lang="zh"]');
     if (!zhBtn) { document.getElementById('result').textContent = 'RESULT:FAIL\nno zh button'; return; }
     zhBtn.click();
@@ -20,15 +21,15 @@ async function run () {
     const missing = [];
     d.querySelectorAll('[data-i18n]').forEach(el => {
         const k = el.getAttribute('data-i18n');
-        if (el.textContent.trim() === k) missing.push('text: ' + JSON.stringify(k));
+        if (el.textContent.trim() === k && zh[k] !== k) missing.push('text: ' + JSON.stringify(k));
     });
     d.querySelectorAll('[data-i18n-title]').forEach(el => {
         const k = el.getAttribute('data-i18n-title');
-        if (el.title === k) missing.push('title: ' + JSON.stringify(k));
+        if (el.title === k && zh[k] !== k) missing.push('title: ' + JSON.stringify(k));
     });
     d.querySelectorAll('[data-i18n-ph]').forEach(el => {
         const k = el.getAttribute('data-i18n-ph');
-        if (el.placeholder === k) missing.push('ph: ' + JSON.stringify(k));
+        if (el.placeholder === k && zh[k] !== k) missing.push('ph: ' + JSON.stringify(k));
     });
     // also: visible latin-only strings inside the panel that have no data-i18n at all
     const noKey = [];
