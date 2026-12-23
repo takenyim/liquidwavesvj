@@ -1960,7 +1960,9 @@ const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migra
    apparent brightness; its extra 0.90 accounts for the periodic rig reset
    and restart ramp during hops. */
 const MODE_BRIGHTNESS = Object.freeze({
-    BANDS: 1.000, SMOKE: 1.250, INK: 0.305, RAINBOW: 1.080, VORTEX: 0.266,
+    // BANDS gets a private +25% exposure lift. Other modes keep their
+    // original absolute multipliers so only this mode becomes stronger.
+    BANDS: 1.250, SMOKE: 1.250, INK: 0.305, RAINBOW: 1.080, VORTEX: 0.266,
     PULSE: 0.316, NEBULA: 0.285, TIDE: 0.650, MIX: 0.860, RANDOM: 0.900,
 });
 function activeBrightnessMode () {
@@ -3637,6 +3639,7 @@ const EFFECTS = {
                         Math.max(1, config.CONTRAST) *
                         (1 + 0.35 * Math.max(0, config.HIGHLIGHTS) / 100) *
                         (1 + 0.45 * Math.max(0, config.LIGHTS) / 100) *
+                        modeBrightness() *
                         (EXPOSURE_BASE / 0.18) *
                         Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
                     // Damp the one-shot pigment against the display gain, so
