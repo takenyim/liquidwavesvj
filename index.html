@@ -1861,9 +1861,10 @@ const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migra
    apparent brightness; its extra 0.90 accounts for the periodic rig reset
    and restart ramp during hops. */
 const MODE_BRIGHTNESS = Object.freeze({
-    // BANDS gets a private +25% exposure lift. Other modes keep their
-    // original absolute multipliers so only this mode becomes stronger.
-    BANDS: 1.250, SMOKE: 1.250, INK: 0.305, RAINBOW: 1.080, VORTEX: 0.266,
+    // BANDS gets a private +10% exposure lift. +25% pushed hot ribbons past
+    // the shoulder into a flat neon plateau, exposing dark vortex cores as
+    // hard "cut-out" voids. Other modes keep their original multipliers.
+    BANDS: 1.100, SMOKE: 1.250, INK: 0.305, RAINBOW: 1.080, VORTEX: 0.266,
     PULSE: 0.316, NEBULA: 0.285, TIDE: 0.650, MIX: 0.860, RANDOM: 0.900,
 });
 function activeBrightnessMode () {
