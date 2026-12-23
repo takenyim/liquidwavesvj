@@ -314,7 +314,12 @@
     .panel-close:hover { color: var(--ink); border-color: var(--hairline-strong); background: var(--surface-card); }
     .panel section { margin-bottom: var(--xxl); padding-bottom: var(--lg); border-bottom: 1px solid var(--hairline); }
     .panel section:last-child { border-bottom: none; }
-    .panel h3 { font-size: 14px; font-weight: 700; color: var(--ink); margin: 0 0 var(--lg) 0; }
+    /* Section headings: full-width charcoal bands with reversed white type. */
+    .panel h3 {
+        font-size: 14px; font-weight: 700; color: #fff;
+        margin: 0 -40px var(--lg) -24px; padding: 7px 24px;
+        background: #414347; letter-spacing: 0.04em; line-height: 1.4;
+    }
     .ctrl { margin-bottom: var(--lg); color: var(--body); }
     .ctrl-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--sm); color: var(--ink); gap: var(--md); }
     .ctrl-value { font-weight: 500; }
@@ -564,6 +569,7 @@
         body.presenting .present-toggle { bottom: 14px; left: 14px; }
         .panel { width: 100%; max-width: 100%; font-size: 15px; }
         .panel-body { padding: 20px 44px 24px 18px; }
+        .panel h3 { margin-left: -18px; margin-right: -44px; padding-left: 18px; padding-right: 18px; }
         .panel-close { width: 34px; height: 60px; font-size: 20px; }
         .ctrl input[type=range] { height: 2px; }
         .ctrl input[type=range]::-webkit-slider-thumb { width: 20px; height: 20px; }
@@ -650,6 +656,10 @@
                 <input type="range" min="-100" max="100" step="1" data-config="HIGHLIGHTS" data-tip="Highlights">
             </div>
             <div class="ctrl">
+                <div class="ctrl-row"><span data-i18n="Lights">Lights</span><span class="ctrl-value" data-value="LIGHTS"></span></div>
+                <input type="range" min="-100" max="100" step="1" data-config="LIGHTS" data-tip="Lights">
+            </div>
+            <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Shadows">Shadows</span><span class="ctrl-value" data-value="SHADOWS"></span></div>
                 <input type="range" min="-100" max="100" step="1" data-config="SHADOWS" data-tip="Shadows">
             </div>
@@ -673,7 +683,7 @@
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Splat radius">Splat radius</span><span class="ctrl-value" data-value="SPLAT_RADIUS"></span></div>
-                <input type="range" min="0.05" max="1" step="0.01" data-config="SPLAT_RADIUS" data-tip="Splat radius">
+                <input type="range" min="0.025" max="0.5" step="0.005" data-config="SPLAT_RADIUS" data-tip="Splat radius">
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Vorticity">Vorticity</span><span class="ctrl-value" data-value="CURL"></span></div>
@@ -884,6 +894,7 @@ const DEFAULTS = {
     EXPOSURE: 0,
     CONTRAST: 1,
     HIGHLIGHTS: 0,
+    LIGHTS: 0,
     SHADOWS: 0,
     BG_COLOR: '#000000',
     VOCAL_ON: 1,
@@ -1367,6 +1378,7 @@ const displayShader = compileShader(gl.FRAGMENT_SHADER, `
     uniform float uExposure;
     uniform float uContrast;
     uniform float uHighlights;
+    uniform float uLights;
     uniform float uShadows;
     uniform float uVocalBoost;
     uniform vec2 texelSize;
@@ -1400,17 +1412,20 @@ const displayShader = compileShader(gl.FRAGMENT_SHADER, `
         c = max(c, vec3(0.0));
         // Tone-scoped controls after exposure/contrast. Masks use the peak
         // channel (the shoulder's highlight measure), so saturated blue is
-        // treated as bright instead of being missed by low luma. Both are
-        // multiplicative masks, so hue ratios and pure black are preserved. The
-        // masks meet softly around 0.32 and leave the main midtones alone.
+        // treated as bright instead of being missed by low luma. They are
+        // multiplicative masks, so hue ratios and pure black are preserved.
+        // Shadows own the low range, Lights the broad upper-mid range and
+        // Highlights the top end, with smooth hand-offs between them.
         // Highlights act before the soft shoulder so recovery reduces
         // real brightness without hard clipping.
         float tonePeak = max(c.r, max(c.g, c.b));
-        float highMask = smoothstep(0.32, 0.90, tonePeak);
         float lowMask = 1.0 - smoothstep(0.015, 0.32, tonePeak);
+        float lightsMask = smoothstep(0.16, 0.62, tonePeak);
+        float highMask = smoothstep(0.55, 0.95, tonePeak);
         float highGain = 1.0 + uHighlights * highMask * (uHighlights > 0.0 ? 0.35 : 0.65);
+        float lightsGain = 1.0 + uLights * lightsMask * (uLights > 0.0 ? 0.45 : 0.55);
         float lowGain = 1.0 + uShadows * lowMask * (uShadows > 0.0 ? 1.80 : 0.85);
-        c *= highGain * lowGain;
+        c *= highGain * lightsGain * lowGain;
         // Comfort shoulder: leave the mid-tones alone, preserve hue, and
         // smoothly roll the brightest peaks below 1.0 instead of hard clipping
         // additive dye to flat white. This mostly affects highlight pixels.
@@ -1447,6 +1462,7 @@ const asciiShader = compileShader(gl.FRAGMENT_SHADER, `
     uniform float uExposure;
     uniform float uContrast;
     uniform float uHighlights;
+    uniform float uLights;
     uniform float uShadows;
     uniform float uVocalBoost;
     uniform vec2 uResolution;
@@ -1462,11 +1478,13 @@ const asciiShader = compileShader(gl.FRAGMENT_SHADER, `
         col *= uExposure;
         col = max((col - 0.5) * uContrast + 0.5, 0.0);
         float tonePeak = max(col.r, max(col.g, col.b));
-        float highMask = smoothstep(0.32, 0.90, tonePeak);
         float lowMask = 1.0 - smoothstep(0.015, 0.32, tonePeak);
+        float lightsMask = smoothstep(0.16, 0.62, tonePeak);
+        float highMask = smoothstep(0.55, 0.95, tonePeak);
         float highGain = 1.0 + uHighlights * highMask * (uHighlights > 0.0 ? 0.35 : 0.65);
+        float lightsGain = 1.0 + uLights * lightsMask * (uLights > 0.0 ? 0.45 : 0.55);
         float lowGain = 1.0 + uShadows * lowMask * (uShadows > 0.0 ? 1.80 : 0.85);
-        col *= highGain * lowGain;
+        col *= highGain * lightsGain * lowGain;
         float peak = max(col.r, max(col.g, col.b));
         const float knee = 0.78;
         if (peak > knee) {
@@ -1835,7 +1853,7 @@ function bpmPulseImpulse (drive, barOnset) {
     }
 }
 
-const EXPOSURE_BASE = 0.18;       // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
+const EXPOSURE_BASE = 0.36;       // doubled default (was 0.18); +2 = 2x default, -2 = 0.5x
 const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migration
 /* Per-mode mean-luminance calibration measured at 1280x800 with the built-in
    audio fixture (default settings). BANDS is the reference look. RANDOM
@@ -1879,6 +1897,7 @@ function render () {
     gl.uniform1f(displayProgram.uniforms.uExposure, bpmExposure());
     gl.uniform1f(displayProgram.uniforms.uContrast, config.CONTRAST);
     gl.uniform1f(displayProgram.uniforms.uHighlights, config.HIGHLIGHTS / 100);
+    gl.uniform1f(displayProgram.uniforms.uLights, config.LIGHTS / 100);
     gl.uniform1f(displayProgram.uniforms.uShadows, config.SHADOWS / 100);
     blit(null);
 }
@@ -1928,6 +1947,7 @@ function renderAscii () {
     gl.uniform1f(asciiProgram.uniforms.uExposure, bpmExposure());
     gl.uniform1f(asciiProgram.uniforms.uContrast, config.CONTRAST);
     gl.uniform1f(asciiProgram.uniforms.uHighlights, config.HIGHLIGHTS / 100);
+    gl.uniform1f(asciiProgram.uniforms.uLights, config.LIGHTS / 100);
     gl.uniform1f(asciiProgram.uniforms.uShadows, config.SHADOWS / 100);
     gl.uniform2f(asciiProgram.uniforms.uResolution, canvas.width, canvas.height);
     const fs = config.FILTER_STRENGTH / 100;
@@ -3517,7 +3537,9 @@ const EFFECTS = {
                         Math.max(1, config.BANDS_DENSITY) *
                         Math.max(1, config.CONTRAST) *
                         (1 + 0.35 * Math.max(0, config.HIGHLIGHTS) / 100) *
-                        Math.pow(2, Math.max(0, config.EXPOSURE));
+                        (1 + 0.45 * Math.max(0, config.LIGHTS) / 100) *
+                        (EXPOSURE_BASE / 0.18) *
+                        Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
                     // Damp the one-shot pigment against the display gain, so
                     // aggressive global exposure cannot push the blue into a
                     // flat top. Rapid repeats are also discounted
@@ -3674,7 +3696,7 @@ const EFFECTS = {
     Thud: {
         params: [
             { key: 'size', label: 'Size', min: 0.5, max: 3, step: 0.05, def: 1.2 },
-            { key: 'force', label: 'Force', min: 100, max: 1200, step: 20, def: 350 },
+            { key: 'force', label: 'Force', min: 100, max: 1200, step: 10, def: 350 },
             { key: 'decay', label: 'Decay', min: 0.2, max: 2, step: 0.05, def: 0.6 },
         ],
         create (i, p) {
@@ -4004,7 +4026,7 @@ RIGS.RANDOM = {
 /* ================================================================
    Lane overlay — hairline separators and instrument labels for the
    horizontal band lanes, drawn on a transparent 2D canvas above the
-   fluid. Only shown in BANDS mode.
+   fluid. Only shown in BANDS while the settings drawer is open.
    ================================================================ */
 const laneCanvas = document.getElementById('lane-canvas');
 const lctx = laneCanvas.getContext('2d');
@@ -4015,7 +4037,13 @@ function drawLanes () {
     const h = Math.floor(laneCanvas.clientHeight * dpr);
     if (laneCanvas.width !== w || laneCanvas.height !== h) { laneCanvas.width = w; laneCanvas.height = h; }
     lctx.clearRect(0, 0, w, h);
-    if (currentMode !== 'BANDS') return;
+    // The seven guides are a settings aid, not part of the show. In BANDS
+    // they exist only while the settings drawer is actually visible; the
+    // projector output and presentation mode stay clean. While the drawer
+    // slides, its right border is followed so labels stay attached to it.
+    if (currentMode !== 'BANDS' || IS_OUT || !panel.classList.contains('open') ||
+        document.body.classList.contains('presenting')) return;
+    const edge = Math.max(0, Math.ceil(panel.getBoundingClientRect().right * dpr));
 
     const n = Math.max(1, Math.min(8, Math.round(config.LANE_COUNT)));
     const laneH = h / n;
@@ -4024,7 +4052,7 @@ function drawLanes () {
     lctx.lineWidth = 1;
     for (let l = 1; l < n; l++) {
         const y = Math.round(h - l * laneH) + 0.5;
-        lctx.beginPath(); lctx.moveTo(0, y); lctx.lineTo(w, y); lctx.stroke();
+        lctx.beginPath(); lctx.moveTo(edge, y); lctx.lineTo(w, y); lctx.stroke();
     }
 
     const labelSlot = {};
@@ -4039,7 +4067,7 @@ function drawLanes () {
         lctx.font = (10 * dpr) + 'px ui-monospace, Menlo, Consolas, monospace';
         lctx.fillStyle = 'rgba(' + Math.round(col.r * 255) + ',' + Math.round(col.g * 255) + ',' + Math.round(col.b * 255) + ',0.6)';
         lctx.fillText(currentLang === 'zh' ? def.zh : def.name,
-                      8 * dpr, h - (lane + 1) * laneH + (13 + slot * 12) * dpr);
+                      edge + 8 * dpr, h - (lane + 1) * laneH + (13 + slot * 12) * dpr);
     }
 }
 
@@ -4070,8 +4098,8 @@ function buildVocalSection () {
     if (!host) return;
     host.innerHTML = '';
     host.appendChild(makeToggle('Enabled', () => !!config.VOCAL_ON, v => { config.VOCAL_ON = v ? 1 : 0; }));
-    host.appendChild(makeSlider('Gain', 0, 2, 0.05, () => config.VOCAL_GAIN, v => { config.VOCAL_GAIN = v; }));
-    host.appendChild(makeSlider('Sensitivity', 0, 1, 0.05, () => config.VOCAL_SENS, v => { config.VOCAL_SENS = v; }));
+    host.appendChild(makeSlider('Gain', 0, 2, 0.05, () => config.VOCAL_GAIN, v => { config.VOCAL_GAIN = v; }, false, DEFAULTS.VOCAL_GAIN));
+    host.appendChild(makeSlider('Sensitivity', 0, 1, 0.05, () => config.VOCAL_SENS, v => { config.VOCAL_SENS = v; }, false, DEFAULTS.VOCAL_SENS));
     const color = document.getElementById('vocal-color');
     color.value = config.VOCAL_COLOR;
     const vf = document.getElementById('vocal-clarity');
@@ -4111,7 +4139,7 @@ function buildVocalSection () {
         (VOCAL_EFFECTS[vocalFx.name].params || []).forEach(d => {
             fxParams.appendChild(makeSlider(d.label, d.min, d.max, d.step,
                 () => vocalFx.params[d.key],
-                v => { vocalFx.params[d.key] = v; }));
+                v => { vocalFx.params[d.key] = v; }, false, d.def));
         });
     };
     sel.addEventListener('change', () => {
@@ -4124,9 +4152,9 @@ function buildVocalSection () {
     });
     rebuildFxParams();
     host.appendChild(makeSlider('Layer density', 0, 2, 0.05,
-        () => config.VOCAL_DENSITY, v => { config.VOCAL_DENSITY = v; }));
+        () => config.VOCAL_DENSITY, v => { config.VOCAL_DENSITY = v; }, false, DEFAULTS.VOCAL_DENSITY));
     host.appendChild(makeSlider('Vocal boost', 0.5, 3, 0.05,
-        () => config.VOCAL_BOOST, v => { config.VOCAL_BOOST = v; }));
+        () => config.VOCAL_BOOST, v => { config.VOCAL_BOOST = v; }, false, DEFAULTS.VOCAL_BOOST));
 }
 
 function buildBpmSection () {
@@ -4134,13 +4162,13 @@ function buildBpmSection () {
     if (!host) return;
     host.innerHTML = '';
     host.appendChild(makeToggle('BPM follow', () => !!config.BPM_FOLLOW, v => { config.BPM_FOLLOW = v ? 1 : 0; }));
-    host.appendChild(makeSlider('BPM breath', 0, 1, 0.05, () => config.BPM_BREATH, v => { config.BPM_BREATH = v; }));
-    host.appendChild(makeSlider('BPM pulse', 0, 1, 0.05, () => config.BPM_PULSE, v => { config.BPM_PULSE = v; }));
-    host.appendChild(makeSlider('BPM every', 1, 8, 1, () => config.BPM_EVERY, v => { config.BPM_EVERY = Math.round(v); }, true));
-    host.appendChild(makeSlider('BPM gate', 0.02, 0.5, 0.01, () => config.BPM_GATE, v => { config.BPM_GATE = v; }));
+    host.appendChild(makeSlider('BPM breath', 0, 1, 0.05, () => config.BPM_BREATH, v => { config.BPM_BREATH = v; }, false, DEFAULTS.BPM_BREATH));
+    host.appendChild(makeSlider('BPM pulse', 0, 1, 0.05, () => config.BPM_PULSE, v => { config.BPM_PULSE = v; }, false, DEFAULTS.BPM_PULSE));
+    host.appendChild(makeSlider('BPM every', 1, 8, 1, () => config.BPM_EVERY, v => { config.BPM_EVERY = Math.round(v); }, true, DEFAULTS.BPM_EVERY));
+    host.appendChild(makeSlider('BPM gate', 0.02, 0.5, 0.01, () => config.BPM_GATE, v => { config.BPM_GATE = v; }, false, DEFAULTS.BPM_GATE));
 }
 
-function makeSlider (labelKey, min, max, step, get, set, intFmt) {
+function makeSlider (labelKey, min, max, step, get, set, intFmt, defaultVal) {
     const wrap = document.createElement('div');
     wrap.className = 'mini-ctrl';
     const row = document.createElement('div');
@@ -4156,6 +4184,7 @@ function makeSlider (labelKey, min, max, step, get, set, intFmt) {
     input.type = 'range';
     input.setAttribute('data-tip', labelKey);
     input.min = min; input.max = max; input.step = step;
+    input.dataset.default = String(defaultVal !== undefined ? defaultVal : get());
     input.value = get();
     const show = () => { val.textContent = intFmt ? String(Math.round(get())) : Number(get()).toFixed(2); };
     input.addEventListener('input', () => {
@@ -4168,6 +4197,24 @@ function makeSlider (labelKey, min, max, step, get, set, intFmt) {
     wrap.appendChild(input);
     return wrap;
 }
+
+/* Every range (static config, vocal/BPM controls, per-band and effect
+   parameters) returns to its factory default on a double click. */
+function resetRangeInput(el) {
+    let value;
+    if (el.dataset.default !== undefined) {
+        value = Number(el.dataset.default);
+    } else if (el.dataset.config && Object.prototype.hasOwnProperty.call(DEFAULTS, el.dataset.config)) {
+        value = DEFAULTS[el.dataset.config];
+    }
+    if (!Number.isFinite(value)) return;
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+document.addEventListener('dblclick', e => {
+    const el = e.target && e.target.closest ? e.target.closest('input[type="range"]') : null;
+    if (el) resetRangeInput(el);
+});
 
 function makeToggle (labelKey, get, set) {
     const lab = document.createElement('label');
@@ -4220,12 +4267,13 @@ function buildBandDetail (i) {
     const detail = document.createElement('div');
     detail.className = 'band-detail';
     const cfg = bandCfg[i];
+    const cfgDefaults = makeDefaultBandCfg()[i];
 
     detail.appendChild(makeToggle('Enabled', () => cfg.on, v => { cfg.on = v; }));
-    detail.appendChild(makeSlider('Gain', 0, 3, 0.05, () => cfg.gain, v => { cfg.gain = v; }));
-    detail.appendChild(makeSlider('Sensitivity', 0, 1, 0.05, () => cfg.sens, v => { cfg.sens = v; }));
-    detail.appendChild(makeSlider('Attack (ms)', 5, 200, 1, () => cfg.attack, v => { cfg.attack = v; }, true));
-    detail.appendChild(makeSlider('Release (ms)', 50, 1000, 10, () => cfg.release, v => { cfg.release = v; }, true));
+    detail.appendChild(makeSlider('Gain', 0, 3, 0.05, () => cfg.gain, v => { cfg.gain = v; }, false, cfgDefaults.gain));
+    detail.appendChild(makeSlider('Sensitivity', 0, 1, 0.05, () => cfg.sens, v => { cfg.sens = v; }, false, cfgDefaults.sens));
+    detail.appendChild(makeSlider('Attack (ms)', 5, 200, 1, () => cfg.attack, v => { cfg.attack = v; }, true, cfgDefaults.attack));
+    detail.appendChild(makeSlider('Release (ms)', 50, 1000, 10, () => cfg.release, v => { cfg.release = v; }, true, cfgDefaults.release));
     detail.appendChild(makeHzPair(i));
 
     const sub = document.createElement('div');
@@ -4237,7 +4285,7 @@ function buildBandDetail (i) {
         detail.appendChild(makeSlider(d.label, d.min, d.max, d.step,
             () => liveParams[i][d.key],
             v => { liveParams[i][d.key] = v; },
-            d.step >= 1));
+            d.step >= 1, d.def));
     });
     return detail;
 }
@@ -4547,6 +4595,7 @@ const I18N_ZH = {
     'Exposure': '曝光',
     'Contrast': '对比度',
     'Highlights': '高光',
+    'Lights': '亮部',
     'Shadows': '暗部',
     'Background color': '背景颜色',
     'Background image': '背景图片',
@@ -4687,7 +4736,8 @@ const TIPS = {
     'Flow speed': ['Overall speed of the fluid flow.', '流体整体流动的速度。'],
     'Exposure': ['Exposure offset: 0 = base, -2 = half brightness, +2 = twice.', '曝光偏移：0 为基准，-2 为一半亮度，+2 为两倍亮度。'],
     'Contrast': ['Tonal contrast between light and dark.', '画面明暗的对比程度。'],
-    'Highlights': ['Adjust only bright tones: negative tames highlights, positive boosts them.', '只调整亮部：负值压低高光，正值提亮高光。'],
+    'Highlights': ['Adjust the brightest highlights: negative tames them, positive boosts them.', '只调整最亮的高光区：负值收拢高光，正值提亮高光。'],
+    'Lights': ['Adjust the broader bright/upper-mid tones below the specular peak.', '调整较宽的亮部/中高亮区域，让亮部整体更明快或更柔和。'],
     'Shadows': ['Adjust only dark detail: positive reveals shadows, negative deepens them. Pure black stays black.', '只调整暗部细节：正值提亮暗部，负值压黑暗部；纯黑保持黑色。'],
     'Splat radius': ['Size of each dye splat.', '每次注入墨滴的大小。'],
     'Vorticity': ['How strongly the fluid swirls.', '流体卷曲、旋涡的强度。'],
@@ -5090,7 +5140,7 @@ function formatValue (key, v) {
     if (NEEDS_REINIT.includes(key)) return String(v);
     if (key === 'CURL' || key === 'COMPRESSION' || key === 'FILTER_STRENGTH') return String(Math.round(v));
     if (key === 'LANE_LEASH' || key === 'SLEEP_DELAY') return String(v);
-    if (key === 'HIGHLIGHTS' || key === 'SHADOWS') {
+    if (key === 'HIGHLIGHTS' || key === 'LIGHTS' || key === 'SHADOWS') {
         const rounded = Math.round(Number(v));
         return (rounded > 0 ? '+' : '') + String(rounded);
     }
@@ -5190,7 +5240,7 @@ function applyConfigFromState (c, stateVersion) {
     for (const k of Object.keys(DEFAULTS)) {
         // Added tone controls: older saved states/presets predate them.
         // Reset to neutral instead of inheriting whatever was last dialled in.
-        if ((k === 'HIGHLIGHTS' || k === 'SHADOWS') && c[k] === undefined) {
+        if ((k === 'HIGHLIGHTS' || k === 'LIGHTS' || k === 'SHADOWS') && c[k] === undefined) {
             config[k] = DEFAULTS[k];
             continue;
         }
