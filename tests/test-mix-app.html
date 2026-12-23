@@ -1340,6 +1340,10 @@ const vorticityShader = compileShader(gl.FRAGMENT_SHADER, `
     uniform sampler2D uCurl;
     uniform float curl;
     uniform float dt;
+    uniform float uBreathCurlDepth;
+    uniform vec2 uBreathCenter;
+    uniform float uBreathRadius;
+    uniform float uAspect;
     void main () {
         float L = texture2D(uCurl, vL).x;
         float R = texture2D(uCurl, vR).x;
@@ -1349,7 +1353,15 @@ const vorticityShader = compileShader(gl.FRAGMENT_SHADER, `
 
         vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
         force /= length(force) + 0.0001;
-        force *= curl * C;
+        float localCurl = curl;
+        if (uBreathCurlDepth != 0.0) {
+            vec2 fromBreath = vUv - uBreathCenter;
+            fromBreath.x *= uAspect;
+            float reach = length(fromBreath);
+            float inside = 1.0 - smoothstep(uBreathRadius * 0.72, uBreathRadius * 1.15, reach);
+            localCurl *= 1.0 + uBreathCurlDepth * inside;
+        }
+        force *= localCurl * C;
         force.y *= -1.0;
 
         vec2 velocity = texture2D(uVelocity, vUv).xy;
@@ -1675,8 +1687,12 @@ function step (dt) {
     gl.uniform2f(vorticityProgram.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
     gl.uniform1i(vorticityProgram.uniforms.uVelocity, velocity.read.attach(0));
     gl.uniform1i(vorticityProgram.uniforms.uCurl, curl.attach(1));
-    gl.uniform1f(vorticityProgram.uniforms.curl,
-                config.CURL * (1 + bpmBreathWave() * BPM_BREATH_CURL_DEPTH));
+    gl.uniform1f(vorticityProgram.uniforms.curl, config.CURL);
+    gl.uniform1f(vorticityProgram.uniforms.uBreathCurlDepth,
+                bpmBreathWave() * BPM_BREATH_CURL_DEPTH);
+    gl.uniform2f(vorticityProgram.uniforms.uBreathCenter, bpmFx.breathX, bpmFx.breathY);
+    gl.uniform1f(vorticityProgram.uniforms.uBreathRadius, BPM_BREATH_RADIUS);
+    gl.uniform1f(vorticityProgram.uniforms.uAspect, canvas.width / Math.max(1, canvas.height));
     gl.uniform1f(vorticityProgram.uniforms.dt, dt);
     blit(velocity.write);
     velocity.swap();
@@ -1822,22 +1838,27 @@ function bpmGate () {
    - pulse: a one-shot radial velocity kick (no dye), with a tiny glow only. */
 const BPM_BREATH_CURL_DEPTH = 0.38;
 const BPM_BREATH_FORCE = 1200;
+const BPM_BREATH_RADIUS = 0.19;
+const BPM_BREATH_BASE_BEATS = 4;
+const BPM_BREATH_GAP_MIN = 1;   // complete pulse intervals to rest after an exhale
+const BPM_BREATH_GAP_MAX = 3;
 const BPM_PULSE_FORCE = 420;
 const BPM_PULSE_GLOW = 0.06;
 function bpmBreathWave () {
-    if (!config.BPM_FOLLOW || beat.confidence <= 0.25 || !config.BPM_BREATH) return 0;
-    const phase = ((beat.beatCount + beat.phase) / 4) % 1;
-    return config.BPM_BREATH * bpmGate() * Math.sin(phase * Math.PI * 2);
+    // Filled by updateBpmBreath() on the control window and mirrored over the
+    // live link for the output window. An omitted event simply equals zero.
+    return bpmFx.breathWave || 0;
 }
 function bpmBreathForce (dt) {
     const wave = bpmBreathWave();
     if (Math.abs(wave) < 0.002) return;
     const aspect = canvas.width / canvas.height;
-    const n = 8, radius = 0.19, amount = wave * BPM_BREATH_FORCE * dt;
+    const n = 8, radius = BPM_BREATH_RADIUS, amount = wave * BPM_BREATH_FORCE * dt;
+    const cx = bpmFx.breathX, cy = bpmFx.breathY;
     const zero = { r: 0, g: 0, b: 0 };
     for (let k = 0; k < n; k++) {
         const a = k / n * Math.PI * 2;
-        splat(0.5 + Math.cos(a) * radius / aspect, 0.5 + Math.sin(a) * radius,
+        splat(cx + Math.cos(a) * radius / aspect, cy + Math.sin(a) * radius,
               Math.cos(a) * amount, Math.sin(a) * amount, zero, 3.6, 1.0);
     }
 }
@@ -1845,7 +1866,9 @@ function bpmPulseImpulse (drive, barOnset) {
     if (!(drive > 0.001)) return;
     const aspect = canvas.width / canvas.height;
     const n = 12, radius = 0.065;
-    const angle0 = ((beat.beatCount || 1) % 16) * 0.13;
+    const seed = bpmFx.pulseSeed || beat.beatCount || 1;
+    const angle0 = (seed % 16) * 0.13;
+    const cx = bpmFx.pulseX, cy = bpmFx.pulseY;
     const amount = BPM_PULSE_FORCE * drive;
     const swirl = barOnset ? 0.30 : -0.20;
     const zero = { r: 0, g: 0, b: 0 };
@@ -1854,9 +1877,9 @@ function bpmPulseImpulse (drive, barOnset) {
         const ca = Math.cos(a), sa = Math.sin(a);
         // Slightly uneven lobes/radius: more like a breathing membrane,
         // less like a perfect target ring stamped over the picture.
-        const lobe = 0.68 + 0.32 * Math.sin(a * 3 + beat.beatCount * 1.37);
-        const rr = radius * (0.86 + 0.14 * Math.sin(a * 2 + beat.beatCount * 0.71));
-        splat(0.5 + ca * rr / aspect, 0.5 + sa * rr,
+        const lobe = 0.68 + 0.32 * Math.sin(a * 3 + seed * 1.37);
+        const rr = radius * (0.86 + 0.14 * Math.sin(a * 2 + seed * 0.71));
+        splat(cx + ca * rr / aspect, cy + sa * rr,
               (ca - sa * swirl) * amount * lobe, (sa + ca * swirl) * amount * lobe, zero, 2.4, 1.0);
     }
 }
@@ -2327,6 +2350,107 @@ const beatTimes = [];   // recent onset timestamps for interval stats
 let beatGlow = 0;       // tiny residual highlight envelope (BPM_PULSE)
 let lastBackboneAt = -Infinity;  // last kick/snare onset fed into beatTimes
 
+/* BPM motion choreography. Breath is an event that starts/ends on a pulse
+   tick and lasts a whole number of pulse intervals. Each event picks one
+   interior anchor and both its outward and inward halves stay there. Pulse
+   starts only from the left/right screen edge; spatial placement is sent to
+   the output window together with the beat state. */
+const bpmFx = {
+    breathWave: 0, breathActive: false, breathStart: 0,
+    breathBeats: BPM_BREATH_BASE_BEATS, breathEvery: 0,
+    breathX: 0.5, breathY: 0.5, breathRecent: [], nextBreathPulse: 0,
+    scheduleEvery: 0, breathSideLock: false,
+    pulseX: 0.5, pulseY: 0.5, pulseSeed: 1, lastPulseSide: -1,
+};
+
+function pickBreathAnchor () {
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    // Leave room for the full radius plus a margin; narrow screens widen the
+    // normalized x-margin so the circle still clears the left/right edges.
+    const marginX = Math.min(0.38, Math.max(0.22, BPM_BREATH_RADIUS / aspect + 0.115));
+    const yMin = 0.40, yMax = 0.60;   // keep away from top Air / bottom Kick lanes
+    const recent = bpmFx.breathRecent;
+    const previous = recent.length ? recent[recent.length - 1] : null;
+    const older = recent.length > 1 ? recent[recent.length - 2] : null;
+    const dist = (x, y, p) => Math.hypot((x - p.x) * aspect, y - p.y);
+    let best = null, bestScore = -1;
+    for (let attempts = 0; attempts < 64; attempts++) {
+        const x = marginX + (1 - marginX * 2) * Math.random();
+        const y = yMin + (yMax - yMin) * Math.random();
+        // Adjacent events have a hard separation. The one before that is a
+        // preference rather than a constraint: requiring both 30% distances
+        // can leave no valid location in the central safe rectangle.
+        if (previous && dist(x, y, previous) < 0.30) continue;
+        const score = older ? dist(x, y, older) : Infinity;
+        if (score >= 0.30) return { x, y };
+        if (score > bestScore) { bestScore = score; best = { x, y }; }
+    }
+    return best || { x: marginX + (1 - marginX * 2) * Math.random(), y: 0.5 };
+}
+
+function updateBpmBreath () {
+    const fx = bpmFx;
+    fx.breathSideLock = false;
+    const every = Math.max(1, Math.round(config.BPM_EVERY));
+    if (fx.scheduleEvery !== every) {
+        // A changed pulse grid invalidates both the active event and its beat index.
+        fx.scheduleEvery = every;
+        fx.breathActive = false;
+        fx.breathWave = 0;
+        fx.nextBreathPulse = Math.floor(beat.beatCount / every) + 1;
+    }
+    const live = !IS_OUT && config.BPM_FOLLOW && beat.confidence > 0.25 &&
+                 config.BPM_BREATH > 0.001 && bpmGate() > 0.001 && !audio.gated;
+    if (!live) {
+        fx.breathActive = false;
+        fx.breathWave = 0;
+        return;
+    }
+    const nowBeat = beat.beatCount + beat.phase;
+    if (fx.breathActive) {
+        const u = (nowBeat - fx.breathStart) / fx.breathBeats;
+        if (!(u >= 0 && u < 1) || fx.breathEvery !== every) {
+            fx.breathActive = false;
+            fx.breathWave = 0;
+            // The pulse on the closing beat still belongs to this breath's
+            // layout, so keep it on the opposite edge for this tick.
+            if (beat.beatOnset) fx.breathSideLock = true;
+        } else {
+            fx.breathWave = config.BPM_BREATH * bpmGate() * Math.sin(u * Math.PI * 2);
+        }
+    } else {
+        fx.breathWave = 0;
+    }
+    if (!beat.beatOnset || fx.breathActive) return;
+    const serial = Math.floor(beat.beatCount / every);
+    if (serial < fx.nextBreathPulse) return;
+    const cycles = Math.max(1, Math.round(BPM_BREATH_BASE_BEATS / every));
+    const anchor = pickBreathAnchor();
+    fx.breathActive = true;
+    fx.breathStart = nowBeat;
+    fx.breathBeats = cycles * every;
+    fx.breathEvery = every;
+    fx.breathX = anchor.x;
+    fx.breathY = anchor.y;
+    fx.breathRecent.push(anchor);
+    if (fx.breathRecent.length > 2) fx.breathRecent.shift();
+    const gap = BPM_BREATH_GAP_MIN + Math.floor(Math.random() * (BPM_BREATH_GAP_MAX - BPM_BREATH_GAP_MIN + 1));
+    fx.nextBreathPulse = serial + cycles + gap;
+    fx.breathWave = 0;   // start at the zero crossing of the same four-beat sine
+}
+
+function aimBpmPulse () {
+    const fx = bpmFx;
+    // Alternate normally; when a breath is active, fire from the opposite
+    // side of its interior anchor for clear spatial separation.
+    let side = fx.lastPulseSide === 0 ? 1 : 0;
+    if (fx.breathActive || fx.breathSideLock) side = fx.breathX < 0.5 ? 1 : 0;
+    fx.lastPulseSide = side;
+    fx.pulseX = side === 0 ? 0 : 1;
+    fx.pulseY = 0.5;
+    fx.pulseSeed = beat.beatCount || 1;
+}
+
 function updateBpm (dt, now) {
     if (IS_OUT) return;   // output window: beat state arrives over the live link
     beat.beatOnset = false;
@@ -2417,6 +2541,7 @@ function updateBpm (dt, now) {
         beat.phase = 0;
         beat.lastBeatAt = now;
     }
+    updateBpmBreath();
 }
 
 function updateAudio (dt, now) {
@@ -4308,6 +4433,7 @@ function frame () {
         // Accent from actual incoming energy, not a fixed metronome flash.
         const pulse = config.BPM_PULSE * bpmGate() * (frameBarOnset ? 1 : 0.62);
         beatGlow = Math.min(1, beatGlow + pulse);
+        if (!IS_OUT) aimBpmPulse();
         bpmPulseImpulse(pulse, frameBarOnset);
     }
     beatGlow *= Math.exp(-dt * 5);
@@ -5268,7 +5394,11 @@ function linkBroadcastAudio (beatOnset = beat.beatOnset, barOnset = beat.barOnse
         al: send ? audio.level : 0,
         ga: audio.gated ? 1 : 0,
         vo: [vocal.note, vocalSinging() ? 1 : 0, vocal.level, vocal.onset ? 1 : 0],
-        bt: [beat.bpm, beat.phase, beat.confidence, beatOnset ? 1 : 0, barOnset ? 1 : 0],
+        // Breath is an event rather than a pure function of beat phase, so
+        // send its current wave and the chosen spatial origins to the output.
+        bt: [beat.bpm, beat.phase, beat.confidence, beatOnset ? 1 : 0, barOnset ? 1 : 0,
+             bpmFx.breathWave, bpmFx.breathX, bpmFx.breathY,
+             bpmFx.pulseX, bpmFx.pulseY, bpmFx.pulseSeed],
     });
 }
 function linkBroadcastBg (url) {
@@ -5349,6 +5479,14 @@ if (link) link.onmessage = (e) => {
             beat.confidence = m.bt[2] || 0;
             if (m.bt[3]) beat.beatOnset = true;
             if (m.bt[4]) beat.barOnset = true;
+            if (m.bt.length >= 11) {
+                bpmFx.breathWave = m.bt[5] || 0;
+                bpmFx.breathX = m.bt[6];
+                bpmFx.breathY = m.bt[7];
+                bpmFx.pulseX = m.bt[8];
+                bpmFx.pulseY = m.bt[9];
+                bpmFx.pulseSeed = m.bt[10] || beat.beatCount || 1;
+            }
         }
         if (m.vo) {
             const wasVoiced = vocal.voiced;
