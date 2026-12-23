@@ -1494,6 +1494,10 @@ const displayShader = compileShader(gl.FRAGMENT_SHADER, `
             float rolled = knee + (1.0 - knee) * (1.0 - exp(-(peak - knee) / (1.0 - knee)));
             c *= rolled / peak;
         }
+        // Sub-LSB interleaved dither breaks 8-bit contour steps in smooth
+        // fluid gradients without changing overall brightness or hue.
+        float dither = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        c += (dither - 0.5) / 255.0;
 
         gl_FragColor = vec4(c, 1.0);
     }
@@ -1766,7 +1770,7 @@ function step (dt) {
         // Local one-shot afterglow: exponential fade (~0.60s) only for the
         // issuing lane's tagged dye; everything else keeps the normal decay.
         gl.uniform1f(laneConfineProgram.uniforms.uTransientDecay,
-            transientInk.ttl > 0 ? Math.exp(-5.2 * dt) : 1.0);
+            transientInk.ttl > 0 ? Math.exp(-4.0 * dt) : 1.0);
         gl.uniform1f(laneConfineProgram.uniforms.uTransientCenter, transientInk.center);
         blit(dye.write);
         dye.swap();
@@ -3568,12 +3572,17 @@ const EFFECTS = {
                         // the outer drops fan sideways, the middle ones down.
                         emit(i, cx + Math.cos(a) * r, cy + Math.sin(a) * r / ky,
                              Math.cos(a) * v, Math.sin(a) * v,
-                             bandTint(i, 0.72, 0.58 + 0.64 * s, Math.random() * 0.05),
+                             // Keep the one-shot peak below the highlight
+                             // shoulder's flat top. The old moving version
+                             // accumulated softly; stamping it all at once
+                             // must not drive saturated blue into clipping
+                             // (which showed up as concentric colour bands).
+                             bandTint(i, 0.72, 0.415 + 0.34 * s, Math.random() * 0.05),
                              p('size') * (0.38 + 0.22 * s) * (0.86 + Math.random() * 0.25));
                     }
                     // The bead above the arc joins the drops into one splash.
                     emit(i, cx, cy, 0, -p('speed') * 0.10 * power,
-                         bandTint(i, 0.62, 0.78 + 0.45 * s), p('size') * (0.92 + 0.28 * s));
+                         bandTint(i, 0.62, 0.52 + 0.29 * s), p('size') * (0.92 + 0.28 * s));
                     // BANDS dye carries its home lane in alpha. Retire this
                     // crown's ink with its own short fade, not a global slider.
                     if (!freeEmit) {
