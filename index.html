@@ -1737,13 +1737,13 @@ function bpmGate () {
    - breath: a 4-beat outward/inward puff through the velocity field plus
      a gentle vorticity swell;
    - pulse: a one-shot radial velocity kick (no dye), with a tiny glow only. */
-const BPM_BREATH_CURL_DEPTH = 0.38;
-const BPM_BREATH_FORCE = 1200;
+const BPM_BREATH_CURL_DEPTH = 0.50;
+const BPM_BREATH_FORCE = 1800;
 const BPM_BREATH_RADIUS = 0.19;
 const BPM_BREATH_BASE_BEATS = 4;
-const BPM_BREATH_GAP_MIN = 1;   // complete pulse intervals to rest after an exhale
-const BPM_BREATH_GAP_MAX = 3;
-const BPM_PULSE_FORCE = 420;
+const BPM_BREATH_GAP_MIN = 0;   // complete pulse intervals to rest after an exhale
+const BPM_BREATH_GAP_MAX = 2;
+const BPM_PULSE_FORCE = 650;
 const BPM_PULSE_GLOW = 0.06;
 function bpmBreathWave () {
     // Filled by updateBpmBreath() on the control window and mirrored over the
@@ -2347,7 +2347,13 @@ function aimBpmPulse () {
     let side = fx.lastPulseSide === 0 ? 1 : 0;
     if (fx.breathActive || fx.breathSideLock) side = fx.breathX < 0.5 ? 1 : 0;
     fx.lastPulseSide = side;
-    fx.pulseX = side === 0 ? 0 : 1;
+    // Keep the pulse anchored to the side but let almost the whole radial
+    // pattern live on-screen. At x=0/x=1 half of it was clipped and the
+    // remaining half felt like no reaction. 0.8× its horizontal radius is
+    // still a side-edge origin; only the outermost tip crosses the frame.
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const edgeInset = Math.min(0.085, 0.065 / aspect * 0.8);
+    fx.pulseX = side === 0 ? edgeInset : 1 - edgeInset;
     fx.pulseY = 0.5;
     fx.pulseSeed = beat.beatCount || 1;
 }
