@@ -1326,12 +1326,15 @@ const laneConfineShader = compileShader(gl.FRAGMENT_SHADER, `
     uniform float uLanes;
     uniform float uLeash;
     uniform float uFeather;
+    uniform float uTransientDecay;
+    uniform float uTransientCenter;
     void main () {
         vec4 c = texture2D(uTexture, vUv);
         if (c.a >= 0.98 || c.a <= 0.0) { gl_FragColor = c; return; }
         float d = abs(vUv.y - c.a) * uLanes;
         float f = 1.0 - smoothstep(uLeash - uFeather, uLeash, d);
-        gl_FragColor = vec4(c.rgb * f, c.a);
+        float afterglow = abs(c.a - uTransientCenter) < 0.02 ? uTransientDecay : 1.0;
+        gl_FragColor = vec4(c.rgb * f * afterglow, c.a);
     }
 `);
 
@@ -1661,9 +1664,15 @@ function step (dt) {
         gl.uniform1f(laneConfineProgram.uniforms.uLanes, Math.max(1, Math.min(8, Math.round(config.LANE_COUNT))));
         gl.uniform1f(laneConfineProgram.uniforms.uLeash, 0.5 + leash);
         gl.uniform1f(laneConfineProgram.uniforms.uFeather, Math.min(1, Math.max(0.6, leash)));
+        // Local one-shot afterglow: exponential fade (~0.60s) only for the
+        // issuing lane's tagged dye; everything else keeps the normal decay.
+        gl.uniform1f(laneConfineProgram.uniforms.uTransientDecay,
+            transientInk.ttl > 0 ? Math.exp(-5.2 * dt) : 1.0);
+        gl.uniform1f(laneConfineProgram.uniforms.uTransientCenter, transientInk.center);
         blit(dye.write);
         dye.swap();
     }
+    if (transientInk.ttl > 0) transientInk.ttl = Math.max(0, transientInk.ttl - dt);
 
     if (hasBgImage) advectBackground(dt);
 }
@@ -3326,6 +3335,10 @@ const RIGS = {
    lanes away. In MIX mode `freeEmit` lifts the confinement: every band's
    effect plays across the full screen and the dye is tagged free (1.0). */
 let freeEmit = false;
+/* A one-shot impact may tag its own lane for a quick local afterglow fade.
+   BANDS-mode dye already carries its home-lane center in alpha, so this
+   touches only that lane's stamped ink, never other bands or the flow. */
+const transientInk = { center: -1, ttl: 0 };
 function laneRect (bandIdx) {
     if (freeEmit) return { y0: 0, h: 1 };
     const n = Math.max(1, Math.min(8, Math.round(config.LANE_COUNT)));
@@ -3418,10 +3431,12 @@ const EFFECTS = {
         },
     },
 
-    /* Snare particle rain: one hit opens one compact, falling shower.
-       Every droplet belongs to the same fan around a single source, so the
-       result stays a coherent impact plume instead of a full-width drizzle
-       that the fluid curl tears into unrelated islands. */
+    /* Snare particle rain: one hit is one compact crown of droplets.
+       The whole shape is stamped only on its onset, with outward velocity
+       and a bright impact bead. Nothing is replenished on later frames:
+       no falling stream, no sustained drizzle. The crown is a short visual
+       punctuation mark, so rests stay empty and consecutive hits stay
+       readable as separate drum strokes. */
     Rain: {
         params: [
             { key: 'density', label: 'Density', min: 2, max: 60, step: 1, def: 26 },
@@ -3429,50 +3444,48 @@ const EFFECTS = {
             { key: 'size', label: 'Size', min: 0.1, max: 0.8, step: 0.02, def: 0.28 },
         ],
         create (i, p) {
-            let drops = [];
+            let flip = 0;
             return {
                 trigger (s) {
-                    const cx = 0.5 + (Math.random() - 0.5) * 0.14;
-                    const cy = 0.68 + (Math.random() - 0.5) * 0.04;
-                    const n = Math.max(4, Math.round(p('density') * (0.42 + 0.58 * s)));
-                    const power = 0.90 + s * 0.60;
-                    const speed = p('speed') / 500;
+                    // Alternate sides of centre: close snare strokes land as
+                    // separate crowns instead of one growing, merged blob.
+                    const cx = 0.5 + ((flip++ & 1) ? -1 : 1) * (0.055 + Math.random() * 0.035);
+                    const cy = 0.63 + (Math.random() - 0.5) * 0.04;
+                    const n = Math.min(72, Math.max(6,
+                        Math.round(p('density') * (0.28 + 0.72 * s))));
+                    const power = 0.78 + s * 0.42;
+                    const speed = p('speed') / 520;
+                    // emit() maps the vertical offset through lane height.
+                    // Convert back so the crown has a round screen silhouette
+                    // both inside a BANDS lane and in free full-screen MIX.
+                    const ky = freeEmit ? 1 : 1 / Math.max(1, Math.min(8, Math.round(config.LANE_COUNT)));
+                    const radius = 0.022 + 0.036 * s;
                     for (let k = 0; k < n; k++) {
-                        // A single downward-facing fan: the middle drops fall
-                        // straight, the outer drops arc out and down together.
                         const side = ((k + 0.5) / n - 0.5) * 2;
-                        const a = -Math.PI * 0.5 + side * 0.22 + (Math.random() - 0.5) * 0.08;
-                        const v = speed * power * (0.78 + Math.random() * 0.32);
-                        drops.push({
-                            x: cx + (Math.random() - 0.5) * 0.035,
-                            y: cy + (Math.random() - 0.5) * 0.025,
-                            vx: Math.cos(a) * v, vy: Math.sin(a) * v,
-                            life: 1, s, hoff: Math.random() * 0.035,
-                        });
+                        const a = -Math.PI * 0.5 + side * 1.08 + (Math.random() - 0.5) * 0.12;
+                        const r = radius * (0.88 + Math.random() * 0.22);
+                        const v = speed * power * (0.72 + Math.random() * 0.28);
+                        // One arc of soft round drops opening downwards:
+                        // the outer drops fan sideways, the middle ones down.
+                        emit(i, cx + Math.cos(a) * r, cy + Math.sin(a) * r / ky,
+                             Math.cos(a) * v, Math.sin(a) * v,
+                             bandTint(i, 0.72, 0.58 + 0.64 * s, Math.random() * 0.05),
+                             p('size') * (0.38 + 0.22 * s) * (0.86 + Math.random() * 0.25));
                     }
-                    if (drops.length > 180) drops.splice(0, drops.length - 180);
-                    // A small impact seed joins the spray into one silhouette.
-                    emit(i, cx, cy, 0, -p('speed') * 0.12 * power,
-                         bandTint(i, 0.52, (0.50 + 0.38 * s)), p('size') * 1.25);
-                },
-                update (dt) {
-                    for (let k = drops.length - 1; k >= 0; k--) {
-                        const d = drops[k];
-                        d.x += d.vx * dt; d.y += d.vy * dt;
-                        d.vy -= 3.6 * dt;                       // gravity turns the fan into falling rain
-                        // Strong lateral drag keeps one hit as one tight plume;
-                        // the quicker fade ends it before turbulence tears the
-                        // cloud into unrelated islands.
-                        d.vx *= Math.exp(-4.8 * dt); d.vy *= Math.exp(-0.8 * dt);
-                        d.life *= Math.exp(-1.9 * dt);
-                        if (d.life < 0.035 || d.y < 0.02 || d.y > 1.0 || d.x < 0.02 || d.x > 0.98) {
-                            drops.splice(k, 1); continue;
-                        }
-                        emit(i, d.x, d.y, d.vx * 500, d.vy * 500,
-                             bandTint(i, 0.60, d.life * (0.34 + 0.36 * d.s), d.hoff),
-                             p('size') * (0.7 + d.life * 0.35));
+                    // The bead above the arc joins the drops into one splash.
+                    emit(i, cx, cy, 0, -p('speed') * 0.10 * power,
+                         bandTint(i, 0.62, 0.78 + 0.45 * s), p('size') * (0.92 + 0.28 * s));
+                    // BANDS dye carries its home lane in alpha. Retire this
+                    // crown's ink with its own short fade, not a global slider.
+                    if (!freeEmit) {
+                        const lane = laneRect(i);
+                        transientInk.center = lane.y0 + lane.h * 0.5;
+                        transientInk.ttl = 0.60;
                     }
                 },
+                // Deliberately no per-frame dye emission. Once stamped, the
+                // crown simply rides the fluid flow and dissipates.
+                update () {},
             };
         },
     },
