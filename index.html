@@ -1875,6 +1875,13 @@ function modeBrightness () {
     if (currentMode === 'RANDOM') gain *= MODE_BRIGHTNESS.RANDOM;
     return gain;
 }
+/* BANDS runs its fluid clock 50% faster than the shared Flow speed setting,
+   including at the slider maximum. Other modes keep the original clock. */
+const BANDS_FLOW_BOOST = 1.5;
+function activeFlowSpeed () {
+    const base = Math.max(0.1, config.FLOW_SPEED);
+    return activeBrightnessMode() === 'BANDS' ? base * BANDS_FLOW_BOOST : base;
+}
 function bpmExposure () {
     const e = EXPOSURE_BASE * Math.pow(2, config.EXPOSURE / 2) * modeBrightness();
     // Slow zero-mean comfort arc (24s): visual energy drifts a little instead
@@ -4550,7 +4557,7 @@ function frame () {
     vocalDraw(dt);
 
     bpmBreathForce(dt);
-    step(dt * Math.max(0.1, config.FLOW_SPEED));
+    step(dt * activeFlowSpeed());
     render();
     drawLanes();
     if (IS_OUT) outTick(); else updateBandMeters();
