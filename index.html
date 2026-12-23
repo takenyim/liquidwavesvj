@@ -2540,18 +2540,27 @@ function updateAudio (dt, now) {
         const h = band.hist;
         const avg = h.length ? h.reduce((a, v) => a + v, 0) / h.length : 0;
         const effSens = Math.min(1, config.BEAT_SENS * cfg.sens * 2);
-        const mult = 1.7 - 0.55 * effSens;
+        const snareBand = i === 2;
+        // Snare is driven by a broad, busy FFT slice that also contains
+        // vocals, chords and cymbal noise. Keep high sensitivity useful but
+        // never let it turn that slice into an almost-zero threshold.
+        const mult = snareBand ? Math.max(1.34, 1.7 - 0.52 * effSens) : 1.7 - 0.55 * effSens;
         // Detect transients on the uncompressed input, not the soft-kneed level.
-        const rising = raw - band.prevE > 0.04;   // sharp rising edge (latency compensation)
+        const rawRise = raw - band.prevE;
+        // At high input gain raw can be several times larger. An absolute
+        // 0.04 rise then becomes a 1% wobble and fires continuously. Snare's
+        // early edge also has to rise relative to its own level.
+        const rising = snareBand ? rawRise > Math.max(0.04, raw * 0.10) : rawRise > 0.04;
         // The time-domain kick RMS can still ripple above the rising-edge
         // threshold several times during one low-frequency ring-down. Its
         // former 0.1s cooldown produced ~8 onsets/s for a ~3/s kick pattern
         // and poisoned the BPM interval history. 0.28s still admits the
         // kick spacing of a fast 190-BPM four-on-the-floor, but not two
         // retriggers from the same hit.
-        const minGap = i === 0 ? 0.28 : 0.1;
+        const minGap = i === 0 ? 0.28 : (snareBand ? 0.16 : 0.1);
         if (now - band.lastOnset > minGap &&
-            ((raw > 0.07 && raw > avg * mult && raw - avg > 0.03) || (rising && raw > 0.08))) {
+            ((raw > (snareBand ? 0.10 : 0.07) && raw > avg * mult && raw - avg > (snareBand ? Math.max(0.03, avg * 0.06) : 0.03)) ||
+             (rising && raw > (snareBand ? 0.12 : 0.08) && (!snareBand || raw > avg * 1.08)))) {
             band.onset = true;
             // Rising-edge onsets can have e below the recent average; strength
             // is a magnitude, so never let it go negative (negative radius in
