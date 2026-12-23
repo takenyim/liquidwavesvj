@@ -2135,6 +2135,7 @@ const audio = {
     bands: BANDS.map(() => ({ level: 0, onset: false, strength: 0, hist: [], lastOnset: -1, prevE: 0 })),
     level: 0,
     active: false,
+    gated: true,           // input is below the energy gate (room/interface noise floor)
 };
 
 function ensureAudioGraph () {
@@ -2343,9 +2344,10 @@ function updateBpm (dt, now) {
             if (audio.bands[i] && audio.bands[i].onset) { fed = true; break; }
         }
     }
-    // One timestamp per frame, with a short refractory gap: closely-spaced
-    // off-beats must not flood the interval history.
-    if (fed && (!beatTimes.length || now - beatTimes[beatTimes.length - 1] >= 0.2))
+    // One timestamp per frame. A single kick can retrigger the raw-energy
+    // detector during its ring-down; 0.25s still admits every real beat up to
+    // 180 BPM while refusing those same-hit echoes.
+    if (fed && (!beatTimes.length || now - beatTimes[beatTimes.length - 1] >= 0.25))
         beatTimes.push(now);
 
     // rhythm broke: reset the estimator so a new song starts fresh
@@ -2354,6 +2356,7 @@ function updateBpm (dt, now) {
         beat.bpm = 0;
         beat.confidence = 0;
         beat.phase = 0;
+        beat.interval = 0;
         beat.beatCount = 0;
         beat.lastBeatAt = 0;
     }
@@ -2366,25 +2369,36 @@ function updateBpm (dt, now) {
         if (d >= 0.2 && d <= 2.0) ivs.push(d);
     }
 
+    let targetConfidence = 0;
     if (ivs.length >= 3) {
-        const sorted = ivs.slice().sort((a, b) => a - b);
-        const med = sorted[Math.floor(sorted.length / 2)];
-        let sum = 0, cnt = 0;
-        for (const d of ivs) if (Math.abs(d - med) < med * 0.3) { sum += d; cnt++; }
-        let interval = sum / cnt;
-        let bpm = 60 / interval;
-        // Resolve double/half-time ambiguity, with a small tolerance so
-        // frame-quantised 70/180 BPM stems don't flip octave at the boundary.
-        while (bpm > 180 * 1.01) bpm /= 2;
-        while (bpm < 70 / 1.01) bpm *= 2;
-        bpm = Math.min(180, Math.max(70, bpm));
-        interval = 60 / bpm;
-        beat.bpm += (bpm - beat.bpm) * (beat.bpm === 0 ? 1 : 0.15);
-        beat.interval = interval;
-        beat.confidence = Math.min(1, beat.confidence + 0.25);
-    } else {
-        beat.confidence = Math.max(0, beat.confidence - dt * 0.4);
+        // Use the same octave convention as LATTICE/Ortho: a fast
+        // inter-onset gap is a half-beat; slower gaps are the beat itself.
+        const candidates = ivs.map(d => d <= 0.44 ? 30 / d : 60 / d)
+            .sort((a, b) => a - b);
+        const med = candidates[Math.floor(candidates.length / 2)];
+        const tol = Math.max(4, med * 0.09);
+        let sum = 0, sumSq = 0, cnt = 0;
+        for (const b of candidates) {
+            if (Math.abs(b - med) <= tol) { sum += b; sumSq += b * b; cnt++; }
+        }
+        if (cnt >= 3) {
+            const mean = sum / cnt;
+            const spread = Math.sqrt(Math.max(0, sumSq / cnt - mean * mean));
+            const tight = Math.min(1, Math.max(0, 1 - spread / Math.max(5, mean * 0.12)));
+            const support = Math.min(1, (ivs.length - 1) / 5);
+            // Real confidence: fraction of intervals agreeing with the
+            // candidate, their tightness, and how much evidence has arrived.
+            // It no longer reaches 1 just because three intervals exist.
+            targetConfidence = Math.min(1, Math.max(0, (cnt / ivs.length) * tight * support));
+            // Median candidate, not mean: frame-quantised kick onsets jitter
+            // both sides of the true period and the mean was biased high.
+            beat.bpm += (med - beat.bpm) * (beat.bpm === 0 ? 1 : 1 - Math.exp(-dt * 1.2));
+            beat.interval = 60 / beat.bpm;
+        }
     }
+    const confRate = targetConfidence > beat.confidence ? 1.6 : 2.5;
+    beat.confidence += (targetConfidence - beat.confidence) * (1 - Math.exp(-dt * confRate));
+    if (!ivs.length) beat.confidence = Math.max(0, beat.confidence - dt * 0.4);
 
     if (beat.bpm > 0 && beat.confidence > 0.25 && config.BPM_FOLLOW) {
         const period = 60 / beat.bpm;
@@ -2411,6 +2425,7 @@ function updateAudio (dt, now) {
     /* Output window: no local audio — bands are driven by the control
        window over the live link (see outSyncAudio). */
     if (IS_OUT) { outSyncAudio(dt, now); return; }
+    audio.gated = false;
 
     /* MIDI path: note events set onsets directly; levels decay with
        each band's release time. */
@@ -2436,6 +2451,7 @@ function updateAudio (dt, now) {
     if (!audio.active || !audio.analyser) {
         audio.bands.forEach(b => { b.level = Math.max(0, b.level - dt * 0.8); });
         audio.level = Math.max(0, audio.level - dt * 0.8);
+        audio.gated = true;
         return;
     }
 
@@ -2484,7 +2500,14 @@ function updateAudio (dt, now) {
         const mult = 1.7 - 0.55 * effSens;
         // Detect transients on the uncompressed input, not the soft-kneed level.
         const rising = raw - band.prevE > 0.04;   // sharp rising edge (latency compensation)
-        if (now - band.lastOnset > 0.1 &&
+        // The time-domain kick RMS can still ripple above the rising-edge
+        // threshold several times during one low-frequency ring-down. Its
+        // former 0.1s cooldown produced ~8 onsets/s for a ~3/s kick pattern
+        // and poisoned the BPM interval history. 0.28s still admits the
+        // kick spacing of a fast 190-BPM four-on-the-floor, but not two
+        // retriggers from the same hit.
+        const minGap = i === 0 ? 0.28 : 0.1;
+        if (now - band.lastOnset > minGap &&
             ((raw > 0.07 && raw > avg * mult && raw - avg > 0.03) || (rising && raw > 0.08))) {
             band.onset = true;
             // Rising-edge onsets can have e below the recent average; strength
@@ -2501,6 +2524,16 @@ function updateAudio (dt, now) {
     }
     const lvl = levelSum / (NUM_BANDS + 1.2);
     audio.level += (lvl - audio.level) * (1 - Math.exp(-dt * 10));
+
+    // The BPM_GATE slider is the input-energy gate. Until now it only closed
+    // the BPM breathing valve; a quiet mic/interface noise floor (which the
+    // compressor makes louder) could still retrigger every band forever.
+    // Use it as the master activity gate too: below threshold there are no
+    // onsets, effects do not emit, and the silence timer may finish.
+    audio.gated = bpmGate() <= 0.001;
+    if (audio.gated) {
+        for (const b of audio.bands) { b.onset = false; b.strength = 0; }
+    }
 }
 
 /* ================================================================
@@ -4290,7 +4323,7 @@ function frame () {
     let quiet = true;
     for (let i = 0; i < NUM_BANDS; i++) {
         const b = audio.bands[i];
-        if (b.onset || b.level > 0.03) { quiet = false; break; }
+        if (!audio.gated && (b.onset || b.level > 0.03)) { quiet = false; break; }
     }
     if (vocal.voiced && config.VOCAL_ON) quiet = false;
     silenceTime = quiet ? silenceTime + dt : 0;
@@ -4508,7 +4541,7 @@ const TIPS = {
     'BPM breath': ['How strongly the flow expands and draws back on a four-beat breath.', '流场随四拍周期向外膨胀、向内回吸的呼吸强度。'],
     'BPM pulse': ['Strength of the radial fluid kick sent out on each pulse beat.', '每个脉冲拍从中心推出一圈流体冲击波的强度。'],
     'BPM every': ['Flash once every N beats.', '每隔多少拍触发一次闪光脉冲。'],
-    'BPM gate': ['Minimum energy (loudness) needed to activate the breathing.', '激活呼吸所需的最低能量(音量)阈值。'],
+    'BPM gate': ['Input energy gate: below this level the mic noise floor stays silent — no band triggers, effects or BPM motion. Raise it for a noisy input.', '输入能量门限：低于它时视为静音，频段、特效与BPM运动都不再被噪声触发；输入底噪高时可适当提高。'],
     'Width': ['Thickness of the stroke or element.', '笔触或元素的粗细。'],
     'Glow': ['Brightness / glow of the effect.', '特效的发光亮度。'],
     'Drift': ['Upward drift of the ribbon.', '丝带向上漂移的幅度。'],
@@ -5213,12 +5246,14 @@ function linkBroadcastAudio (beatOnset = beat.beatOnset, barOnset = beat.barOnse
     const now = performance.now();
     if (!force && now - lastAudioSent < 15) return;   // cap ~60 msgs/s on high-refresh screens
     lastAudioSent = now;
+    const send = !audio.gated;
     link.postMessage({
         t: 'a',
-        lv: audio.bands.map(b => b.level),
-        on: audio.bands.map(b => b.onset),
-        st: audio.bands.map(b => b.strength),
-        al: audio.level,
+        lv: audio.bands.map(b => send ? b.level : 0),
+        on: audio.bands.map(b => send && b.onset),
+        st: audio.bands.map(b => send ? b.strength : 0),
+        al: send ? audio.level : 0,
+        ga: audio.gated ? 1 : 0,
         vo: [vocal.note, vocalSinging() ? 1 : 0, vocal.level, vocal.onset ? 1 : 0],
         bt: [beat.bpm, beat.phase, beat.confidence, beatOnset ? 1 : 0, barOnset ? 1 : 0],
     });
@@ -5294,6 +5329,7 @@ if (link) link.onmessage = (e) => {
         m.lv.forEach((v, i) => { if (audio.bands[i]) audio.bands[i].level = v; });
         m.on.forEach((v, i) => { if (v) { outPending.on[i] = true; outPending.st[i] = m.st[i] || 0; } });
         audio.level = m.al || 0;
+        audio.gated = !!m.ga;
         if (m.bt) {
             beat.bpm = m.bt[0] || 0;
             beat.phase = m.bt[1] || 0;
