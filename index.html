@@ -278,7 +278,7 @@
     /* ---------- settings panel ---------- */
     .panel {
         position: absolute; top: 0; left: 0; bottom: 0;
-        width: 320px;
+        width: 350px;
         background: rgba(255, 255, 255, 0.72); color: var(--ink);
         -webkit-backdrop-filter: blur(22px) saturate(1.4);
         backdrop-filter: blur(22px) saturate(1.4);
@@ -435,9 +435,9 @@
         display: block; pointer-events: none; z-index: 1;
     }
     #band-rows { margin-bottom: var(--lg); }
-    .band-row { display: flex; align-items: center; gap: var(--sm); margin-bottom: var(--sm); }
+    .band-row { display: flex; align-items: center; gap: 6px; margin-bottom: var(--sm); }
     .band-name { width: 72px; flex-shrink: 0; font-size: 12px; color: var(--ink); }
-    .band-meter { flex: 0 0 42px; height: 8px; background: var(--surface-card); overflow: hidden; }
+    .band-meter { flex: 0 0 34px; height: 8px; background: var(--surface-card); overflow: hidden; }
     .band-fill { display: block; height: 100%; transform-origin: left center; transform: scaleX(0); }
     .band-row.hot .band-name { color: var(--danger); }
     .band-row.hot .band-fill { filter: brightness(1.9); }
@@ -1908,6 +1908,13 @@ const SPLAT_TUNING = {
     bandTriggerColor: 1.15, bandTriggerVel: 1.15,
     vocalTriggerColor: 0.6, vocalTriggerVel: 0.55,
 };
+/* High and Ultra-high have little sustained spectral energy, so their two
+   default voices need a much stronger local dye weight than the low bands.
+   A high-gain roll-off keeps that boost from turning bright hits into a flat
+   ceiling when global art controls / exposure are pushed. */
+const SIZZLE_BRIGHTNESS_WEIGHT = 5.30;
+const SIZZLE_HIGH_GAIN_ROLLOFF = 0.52;
+const MIST_BRIGHTNESS_WEIGHT = 2.20;
 let splatGain = 1;
 let splatVelocityGain = 1;
 function splat (x, y, dx, dy, color, radiusScale = 1, laneTag = 1.0, layer = null) {
@@ -3778,6 +3785,14 @@ const EFFECTS = {
                     if (parts.length > 150) parts.splice(0, parts.length - 150);
                 },
                 update (dt) {
+                    const load = Math.max(1, config.INTENSITY) *
+                        Math.max(1, config.SATURATION) *
+                        Math.max(1, config.BANDS_DENSITY) *
+                        Math.max(1, config.CONTRAST) *
+                        modeBrightness() *
+                        (EXPOSURE_BASE / 0.18) *
+                        Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
+                    const pigment = 1 / Math.pow(Math.max(1, load), SIZZLE_HIGH_GAIN_ROLLOFF);
                     for (let k = parts.length - 1; k >= 0; k--) {
                         const pt = parts[k];
                         pt.x += pt.vx * dt; pt.y += pt.vy * dt;
@@ -3785,7 +3800,8 @@ const EFFECTS = {
                         pt.life *= Math.exp(-p('decay') * dt);
                         if (pt.life < 0.02) { parts.splice(k, 1); continue; }
                         emit(i, pt.x, pt.y, pt.vx * 400, pt.vy * 400,
-                             bandTint(i, 0.6, pt.life * 0.4), p('size') * (0.5 + pt.life * 0.5));
+                             bandTint(i, 0.6, pt.life * 0.4 * SIZZLE_BRIGHTNESS_WEIGHT * pigment),
+                             p('size') * (0.5 + pt.life * 0.5));
                     }
                 },
             };
@@ -3837,7 +3853,7 @@ const EFFECTS = {
                     // Same local high-gain guard as Rain: the slightly stronger
                     // roll-off keeps the soft haze detail below a flat ceiling
                     // after the global baseline and +4 range enlargement.
-                    const pigment = 1 / Math.pow(Math.max(1, load), 0.70);
+                    const pigment = 1 / Math.pow(Math.max(1, load), 0.82);
                     const drive = Math.min(1.1, power);
                     for (const w of wisps) {
                         w.phase += dt * w.speed * (0.72 + drive * 0.40);
@@ -3846,7 +3862,8 @@ const EFFECTS = {
                         emit(i, w.x + ox, w.y + oy,
                              Math.cos(w.phase) * w.speed * 54 * drift,
                              16 + drive * 44 * w.gain,
-                             bandTint(i, 0.36, (0.72 + 10.80 * drive / (1 + 4.50 * drive)) * w.gain * pigment,
+                             bandTint(i, 0.36, (0.72 + 10.80 * drive / (1 + 4.50 * drive)) *
+                                      w.gain * pigment * MIST_BRIGHTNESS_WEIGHT,
                                       Math.sin(w.phase * 0.4) * 0.025),
                              p('size') * w.scale * (0.88 + 0.16 * drive));
                     }
@@ -3959,7 +3976,7 @@ RIGS.RANDOM = {
 /* ================================================================
    Lane overlay — hairline separators and instrument labels for the
    horizontal band lanes, drawn on a transparent 2D canvas above the
-   fluid. Only shown in BANDS mode.
+   fluid. Only shown in BANDS while the settings drawer is visible.
    ================================================================ */
 const laneCanvas = document.getElementById('lane-canvas');
 const lctx = laneCanvas.getContext('2d');
@@ -3970,7 +3987,13 @@ function drawLanes () {
     const h = Math.floor(laneCanvas.clientHeight * dpr);
     if (laneCanvas.width !== w || laneCanvas.height !== h) { laneCanvas.width = w; laneCanvas.height = h; }
     lctx.clearRect(0, 0, w, h);
-    if (currentMode !== 'BANDS') return;
+    // Seven guides are a settings aid, not part of the show. They exist only
+    // while the settings drawer is actually visible; presentation mode and
+    // the separate projector output stay clean. Track the drawer's moving
+    // border so labels remain attached to it throughout the slide.
+    if (currentMode !== 'BANDS' || IS_OUT || !panel.classList.contains('open') ||
+        document.body.classList.contains('presenting')) return;
+    const edge = Math.max(0, Math.ceil(panel.getBoundingClientRect().right * dpr));
 
     const n = Math.max(1, Math.min(8, Math.round(config.LANE_COUNT)));
     const laneH = h / n;
@@ -3979,7 +4002,7 @@ function drawLanes () {
     lctx.lineWidth = 1;
     for (let l = 1; l < n; l++) {
         const y = Math.round(h - l * laneH) + 0.5;
-        lctx.beginPath(); lctx.moveTo(0, y); lctx.lineTo(w, y); lctx.stroke();
+        lctx.beginPath(); lctx.moveTo(edge, y); lctx.lineTo(w, y); lctx.stroke();
     }
 
     const labelSlot = {};
@@ -3994,7 +4017,7 @@ function drawLanes () {
         lctx.font = (10 * dpr) + 'px ui-monospace, Menlo, Consolas, monospace';
         lctx.fillStyle = 'rgba(' + Math.round(col.r * 255) + ',' + Math.round(col.g * 255) + ',' + Math.round(col.b * 255) + ',0.6)';
         lctx.fillText(currentLang === 'zh' ? def.zh : def.name,
-                      8 * dpr, h - (lane + 1) * laneH + (13 + slot * 12) * dpr);
+                      edge + 8 * dpr, h - (lane + 1) * laneH + (13 + slot * 12) * dpr);
     }
 }
 
