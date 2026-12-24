@@ -635,7 +635,7 @@
             <h3 data-i18n="Simulation">Simulation</h3>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Flow speed">Flow speed</span><span class="ctrl-value" data-value="FLOW_SPEED"></span></div>
-                <input type="range" min="0.1" max="3" step="0.05" data-config="FLOW_SPEED" data-tip="Flow speed">
+                <input type="range" min="0.1" max="6" step="0.05" data-config="FLOW_SPEED" data-tip="Flow speed">
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Exposure">Exposure</span><span class="ctrl-value" data-value="EXPOSURE"></span></div>
@@ -867,7 +867,7 @@ const DEFAULTS = {
     VOLUME: 0.8,
     COMPRESSION: 25,
     FILTER_STRENGTH: 50,
-    FLOW_SPEED: 1,
+    FLOW_SPEED: 2,
     LANE_COUNT: 7,
     LANE_LEASH: 3,
     HUE_SHIFT: 0,
@@ -899,7 +899,7 @@ let currentLang = 'en';
 const STORAGE_KEY = 'yimswavevj-v1';
 const LEGACY_STORAGE_KEY = 'swirl-core-v1';   // pre-rename settings, read once as fallback
 const PRESETS_KEY = 'yimswavevj-presets-v1';
-const STATE_VERSION = 3;                       // v3: boosted input gain; v2+: EXPOSURE is EV offset
+const STATE_VERSION = 4;                       // v4: FLOW_SPEED default 1→2; v3: input gain boost; v2+: EXPOSURE is EV offset
 const EXPOSURE_STATE_VERSION = 2;
 const INPUT_GAIN_BOOST = 1.3;
 const MAX_INPUT_GAIN = 5;
@@ -4637,7 +4637,7 @@ const I18N_ZH = {
 
 /* One-line hover hints for every slider — bilingual (English / 中文). */
 const TIPS = {
-    'Flow speed': ['Overall speed of the fluid flow.', '流体整体流动的速度。'],
+    'Flow speed': ['Overall fluid flow speed (0.1–6.0, default 2.0).', '流体整体流动的速度（0.1～6.0，默认2.0）。'],
     'Exposure': ['Overall exposure: 0 = new brighter base, -2 = half, +4 = four times.', '整体曝光：0 为提亮后的基准，-2 为一半亮度，+4 为四倍亮度。'],
     'Contrast': ['Tonal contrast between light and dark.', '画面明暗的对比程度。'],
     'Splat radius': ['Size of each dye splat.', '每次注入墨滴的大小。'],
@@ -5124,7 +5124,8 @@ function saveSettings () {
    v2 uses an EV-style offset: +2 doubles, +4 quadruples, -2 halves. Convert
    old saved states and old preset files to this scale so upgrading does not
    go dark. The extended +4 top keeps the full legacy 0.4 multiplier reachable.
-   v3 also boosts the old saved input gain once; new v3 states are untouched. */
+   v3 boosted old saved input gain once; v4 raises the old default flow speed
+   (1→2) without touching custom values. */
 function legacyExposureToEV (raw) {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULTS.EXPOSURE;
     if (raw <= 0) return -2;
@@ -5138,8 +5139,9 @@ function applyConfigFromState (c, stateVersion) {
         if (typeof c[k] !== typeof DEFAULTS[k]) continue;
         let v = c[k];
         if (k === 'EXPOSURE' && sv < EXPOSURE_STATE_VERSION) v = legacyExposureToEV(v);
-        if (k === 'MIC_GAIN' && sv < STATE_VERSION)
+        if (k === 'MIC_GAIN' && sv < 3)
             v = Math.min(MAX_INPUT_GAIN, Math.round(v * INPUT_GAIN_BOOST * 10) / 10);
+        if (k === 'FLOW_SPEED' && sv < 4 && v === 1) v = DEFAULTS.FLOW_SPEED;
         config[k] = v;
     }
 }
