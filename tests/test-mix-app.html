@@ -639,7 +639,7 @@
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Exposure">Exposure</span><span class="ctrl-value" data-value="EXPOSURE"></span></div>
-                <input type="range" min="-2" max="2" step="0.05" data-config="EXPOSURE" data-tip="Exposure">
+                <input type="range" min="-2" max="4" step="0.05" data-config="EXPOSURE" data-tip="Exposure">
             </div>
             <div class="ctrl">
                 <div class="ctrl-row"><span data-i18n="Contrast">Contrast</span><span class="ctrl-value" data-value="CONTRAST"></span></div>
@@ -1888,7 +1888,7 @@ function bpmPulseImpulse (drive, barOnset) {
     }
 }
 
-const EXPOSURE_BASE = 0.18;       // raw multiplier at slider 0; +2 = 2x, -2 = 0.5x
+const EXPOSURE_BASE = 0.36;       // doubled overall default (was 0.18); +4 = 4x, -2 = 0.5x
 const LEGACY_EXPOSURE_BASE = 0.1; // v1 raw default, kept for state/preset migration
 /* Per-mode mean-luminance calibration measured at 1280x800 with the built-in
    audio fixture (default settings). BANDS is the reference look. RANDOM
@@ -3552,8 +3552,11 @@ const EFFECTS = {
                         modeBrightness() *
                         (EXPOSURE_BASE / 0.18) *
                         Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
-                    const pigment = 1 / (Math.sqrt(Math.max(1, load)) * (1 + 1.8 * heat));
-                    const value = (1.05 + 0.60 * s) * pigment;
+                    // The 0.80 power also absorbs the raised default exposure
+                    // baseline (and the extended +4 headroom) inside these
+                    // bright compact beads, leaving local protection intact.
+                    const pigment = 1 / (Math.pow(Math.max(1, load), 0.80) * (1 + 1.8 * heat));
+                    const value = (0.90 + 0.52 * s) * pigment;
                     // The heavier beads give the cluster a readable centre of
                     // gravity; every hit lands slightly off the previous side.
                     for (let k = 0; k < leads; k++) {
@@ -3930,7 +3933,10 @@ const EFFECTS = {
                         modeBrightness() *
                         (EXPOSURE_BASE / 0.18) *
                         Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
-                    const pigment = 1 / Math.sqrt(Math.max(1, load));
+                    // Same local high-gain guard as Rain: the slightly stronger
+                    // roll-off keeps the soft haze detail below a flat ceiling
+                    // after the global baseline and +4 range enlargement.
+                    const pigment = 1 / Math.pow(Math.max(1, load), 0.70);
                     const drive = Math.min(1.1, power);
                     for (const w of wisps) {
                         w.phase += dt * w.speed * (0.72 + drive * 0.40);
@@ -4731,7 +4737,7 @@ const I18N_ZH = {
 /* One-line hover hints for every slider — bilingual (English / 中文). */
 const TIPS = {
     'Flow speed': ['Overall speed of the fluid flow.', '流体整体流动的速度。'],
-    'Exposure': ['Exposure offset: 0 = base, -2 = half brightness, +2 = twice.', '曝光偏移：0 为基准，-2 为一半亮度，+2 为两倍亮度。'],
+    'Exposure': ['Overall exposure: 0 = new brighter base, -2 = half, +4 = four times.', '整体曝光：0 为提亮后的基准，-2 为一半亮度，+4 为四倍亮度。'],
     'Contrast': ['Tonal contrast between light and dark.', '画面明暗的对比程度。'],
     'Splat radius': ['Size of each dye splat.', '每次注入墨滴的大小。'],
     'Vorticity': ['How strongly the fluid swirls.', '流体卷曲、旋涡的强度。'],
@@ -5214,14 +5220,14 @@ function saveSettings () {
 }
 
 /* v1 stored EXPOSURE as a raw multiplier (old default 0.1, clamped to 0.4).
-   v2 uses an EV-style offset around the old default look: 0 keeps the old
-   0.1 multiplier, +2 doubles it and -2 halves it. Convert old saved states
-   and old preset files to the EV scale so upgrading does not go dark.
+   v2 uses an EV-style offset: +2 doubles, +4 quadruples, -2 halves. Convert
+   old saved states and old preset files to this scale so upgrading does not
+   go dark. The extended +4 top keeps the full legacy 0.4 multiplier reachable.
    v3 also boosts the old saved input gain once; new v3 states are untouched. */
 function legacyExposureToEV (raw) {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULTS.EXPOSURE;
     if (raw <= 0) return -2;
-    return Math.max(-2, Math.min(2, 2 * Math.log2(raw / LEGACY_EXPOSURE_BASE)));
+    return Math.max(-2, Math.min(4, 2 * Math.log2(raw / LEGACY_EXPOSURE_BASE)));
 }
 
 function applyConfigFromState (c, stateVersion) {
