@@ -436,7 +436,7 @@
     }
     #band-rows { margin-bottom: var(--lg); }
     .band-row { display: flex; align-items: center; gap: var(--sm); margin-bottom: var(--sm); }
-    .band-name { width: 52px; flex-shrink: 0; font-size: 12px; color: var(--ink); }
+    .band-name { width: 72px; flex-shrink: 0; font-size: 12px; color: var(--ink); }
     .band-meter { flex: 0 0 42px; height: 8px; background: var(--surface-card); overflow: hidden; }
     .band-fill { display: block; height: 100%; transform-origin: left center; transform: scaleX(0); }
     .band-row.hot .band-name { color: var(--danger); }
@@ -2014,16 +2014,16 @@ function applyArt (c) {
 /* ================================================================
    Audio analysis
    ================================================================ */
-/* Frequency bands tuned to instrument families: kick, bass, snare body,
-   melodic mids, vocal presence, hi-hats, cymbal air. */
+/* Seven frequency lanes, named only by their spectral region rather than
+   guessing which instrument happens to occupy that range. */
 const BANDS = [
-    { name: 'Kick',  zh: '底鼓', lo: 30,   hi: 80,    hue: 0.00 },
-    { name: 'Bass',  zh: '贝斯', lo: 80,   hi: 200,   hue: 0.07 },
-    { name: 'Snare', zh: '军鼓', lo: 200,  hi: 500,   hue: 0.60 },
-    { name: 'Mid',   zh: '旋律', lo: 500,  hi: 1500,  hue: 0.35 },
-    { name: 'Presence', zh: '中高频', lo: 1500, hi: 3500,  hue: 0.50 },
-    { name: 'Hat',   zh: '踩镲', lo: 3500, hi: 7000,  hue: 0.13 },
-    { name: 'Air',   zh: '镲片', lo: 7000, hi: 14000, hue: 0.75 },
+    { name: 'Sub-low',   zh: '超低频', lo: 30,   hi: 80,    hue: 0.00 },
+    { name: 'Low',       zh: '低频',   lo: 80,   hi: 200,   hue: 0.07 },
+    { name: 'Low-mid',   zh: '中低频', lo: 200,  hi: 500,   hue: 0.60 },
+    { name: 'Mid',       zh: '中频',   lo: 500,  hi: 1500,  hue: 0.35 },
+    { name: 'High-mid',  zh: '中高频', lo: 1500, hi: 3500,  hue: 0.50 },
+    { name: 'High',      zh: '高频',   lo: 3500, hi: 7000,  hue: 0.13 },
+    { name: 'Ultra-high', zh: '超高频', lo: 7000, hi: 14000, hue: 0.75 },
 ];
 const NUM_BANDS = BANDS.length;
 
@@ -3418,7 +3418,10 @@ const EFFECTS = {
         },
     },
 
-    /* Streaks falling from the lane top, density follows the level. */
+    /* Rain — one onset stamps a small uneven cluster of drops: one or two
+       heavier beads lead and a handful of varied satellites follow. No
+       continuous emitter, so a hit reads as a short rhythmic gesture instead
+       of fine, evenly scattered drizzle across the lane. */
     Rain: {
         params: [
             { key: 'density', label: 'Density', min: 2, max: 60, step: 1, def: 26 },
@@ -3426,22 +3429,62 @@ const EFFECTS = {
             { key: 'size', label: 'Size', min: 0.1, max: 0.8, step: 0.02, def: 0.28 },
         ],
         create (i, p) {
-            let acc = 0;
+            let flip = 0, heat = 0, lastHit = -Infinity;
             return {
                 trigger (s) {
-                    for (let k = 0; k < 12; k++)
-                        emit(i, Math.random(), 0.95, (Math.random() - 0.5) * 120, -(p('speed') + Math.random() * p('speed') * 0.8),
-                             bandTint(i, 0.5, 0.3 + s * 0.4), p('size'));
-                },
-                update (dt, band) {
-                    if (band.level < 0.02) return;
-                    acc += dt * (1.5 + band.level * p('density'));
-                    while (acc >= 1) {
-                        acc -= 1;
-                        emit(i, Math.random(), 0.95, (Math.random() - 0.5) * 60, -(p('speed') * 0.6 + band.level * p('speed')),
-                             bandTint(i, 0.45, 0.12 + band.level * 0.3), p('size'));
+                    s = Math.min(1, Math.max(0, s));
+                    // Decay by elapsed show time here, not only in update():
+                    // RIGS.update sleeps in silence, so an update-only heat
+                    // clock would suppress the first hit after a long pause.
+                    heat *= Math.exp(-3.2 * Math.max(0, simTime - lastHit));
+                    const cx = 0.5 + ((flip++ & 1) ? -1 : 1) * (0.035 + Math.random() * 0.03);
+                    const cy = 0.68 + (Math.random() - 0.5) * 0.035;
+                    const power = 0.82 + s * 0.5;
+                    const speed = p('speed') / 520;
+                    const count = Math.max(2, Math.round(p('density') * (0.09 + 0.18 * s)));
+                    const leads = s > 0.25 ? 2 : 1;
+                    // A single stamp is seen at full gain. Dampen it under
+                    // extreme art/exposure settings and recent repeats so the
+                    // new compact beads never clip into flat colour slabs.
+                    const load = Math.max(1, config.INTENSITY) *
+                        Math.max(1, config.SATURATION) *
+                        Math.max(1, config.BANDS_DENSITY) *
+                        Math.max(1, config.CONTRAST) *
+                        modeBrightness() *
+                        (EXPOSURE_BASE / 0.18) *
+                        Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
+                    const pigment = 1 / (Math.sqrt(Math.max(1, load)) * (1 + 1.8 * heat));
+                    const value = (1.05 + 0.60 * s) * pigment;
+                    // The heavier beads give the cluster a readable centre of
+                    // gravity; every hit lands slightly off the previous side.
+                    for (let k = 0; k < leads; k++) {
+                        const dir = k === 0 ? -1 : 1;
+                        emit(i, cx + dir * (0.060 + Math.random() * 0.018),
+                             cy + (Math.random() - 0.5) * 0.018 - (k === 0 ? 0.012 : 0),
+                             dir * (0.07 + Math.random() * 0.12),
+                             -speed * power * (0.78 + Math.random() * 0.16),
+                             bandTint(i, 0.66, value * (0.94 + Math.random() * 0.16), (Math.random() - 0.5) * 0.04),
+                             p('size') * (0.82 + 0.36 * s) * (0.88 + Math.random() * 0.22));
                     }
+                    // Varied satellites: triangular side scatter (dense near
+                    // the centre, sparse at the edges), mixed sizes and dimmer
+                    // values. The distribution is deliberately uneven.
+                    for (let k = leads; k < count; k++) {
+                        const side = (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+                        const a = -Math.PI * 0.5 + side * (0.55 + Math.random() * 0.28);
+                        const v = speed * power * (0.44 + Math.random() * 0.58);
+                        const mix = Math.random() * Math.random();
+                        emit(i, cx + side * (0.085 + 0.05 * s) + (Math.random() - 0.5) * 0.018,
+                             cy - (0.006 + Math.random() * 0.065) * power,
+                             Math.cos(a) * v, Math.sin(a) * v,
+                             bandTint(i, 0.60, value * (0.48 + 0.46 * Math.random()), (Math.random() - 0.5) * 0.05),
+                             p('size') * (0.22 + 0.50 * mix));
+                    }
+                    heat += 1;
+                    lastHit = simTime;
                 },
+                // No per-frame dye emission: only the hit itself draws drops.
+                update () {},
             };
         },
     },
@@ -3745,7 +3788,10 @@ const EFFECTS = {
             };
         },
     },
-    /* Mist — a slow, airy haze that drifts and lingers (cymbal wash). */
+    /* Mist — a slow, airy haze that drifts and lingers. Five fixed soft
+       sources follow slow orbits and are emitted continuously. Their strength
+       follows a low-passed band envelope, so level jitter above/below a
+       threshold cannot switch the haze on and off or re-randomize its spots. */
     Mist: {
         params: [
             { key: 'size', label: 'Size', min: 0.3, max: 1.5, step: 0.05, def: 1.0 },
@@ -3753,24 +3799,50 @@ const EFFECTS = {
             { key: 'decay', label: 'Decay', min: 0.2, max: 2, step: 0.05, def: 0.6 },
         ],
         create (i, p) {
-            let acc = 0, ph = Math.random() * 10;
+            const wisps = Array.from({ length: 5 }, (_, k) => ({
+                x: 0.29 + (k / 4) * 0.42 + (Math.random() - 0.5) * 0.045,
+                y: 0.50 + (Math.random() - 0.5) * 0.11,
+                phase: Math.random() * Math.PI * 2,
+                ratio: 0.72 + Math.random() * 0.22,
+                speed: 0.16 + Math.random() * 0.17,
+                orbitX: 0.035 + Math.random() * 0.035,
+                orbitY: 0.018 + Math.random() * 0.026,
+                gain: 0.72 + Math.random() * 0.46,
+                scale: 0.78 + Math.random() * 0.50,
+            }));
+            let power = 0;
             return {
-                trigger (s) {
-                    for (let k = 0; k < 6; k++)
-                        emit(i, 0.35 + Math.random() * 0.3, 0.35 + Math.random() * 0.3,
-                             (Math.random() - 0.5) * 160, 50 + Math.random() * 90,
-                             bandTint(i, 0.4, 0.5 + s * 0.4), p('size') * (0.9 + Math.random() * 0.5));
-                },
+                // The onset already raises band.level. Do not stamp extra
+                // random dots (those were the source of the old flicker).
+                trigger () {},
                 update (dt, band) {
-                    if (band.level < 0.02) return;
-                    ph += dt * 0.6;
-                    acc += dt * (1.5 + band.level * 4);
-                    while (acc >= 0.15) {
-                        acc -= 0.15;
-                        const lvl = Math.min(1, 0.12 + band.level * 1.2);
-                        emit(i, 0.25 + Math.random() * 0.5, 0.35 + Math.random() * 0.3,
-                             Math.sin(ph + Math.random()) * 90 * p('drift'), 40 + band.level * 120,
-                             bandTint(i, 0.35, lvl), p('size') * (0.7 + Math.random() * 0.5));
+                    const target = Math.max(0, band.level || 0);
+                    // Gentle attack and a slow release smooth both audio-level
+                    // chatter and the old hard .02 on/off gate. Decay is now a
+                    // real control: higher = quicker return to darkness.
+                    const tau = target > power ? 0.18 : 0.55 / Math.max(0.2, p('decay'));
+                    power += (target - power) * (1 - Math.exp(-dt / tau));
+                    if (power < 0.0012) return;
+                    const drift = p('drift');
+                    const load = Math.max(1, config.INTENSITY) *
+                        Math.max(1, config.SATURATION) *
+                        Math.max(1, config.BANDS_DENSITY) *
+                        Math.max(1, config.CONTRAST) *
+                        modeBrightness() *
+                        (EXPOSURE_BASE / 0.18) *
+                        Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
+                    const pigment = 1 / Math.sqrt(Math.max(1, load));
+                    const drive = Math.min(1.1, power);
+                    for (const w of wisps) {
+                        w.phase += dt * w.speed * (0.72 + drive * 0.40);
+                        const ox = Math.sin(w.phase) * w.orbitX * (0.35 + 0.65 * drift);
+                        const oy = Math.cos(w.phase * w.ratio + w.phase * 0.17) * w.orbitY * (0.35 + 0.65 * drift);
+                        emit(i, w.x + ox, w.y + oy,
+                             Math.cos(w.phase) * w.speed * 54 * drift,
+                             16 + drive * 44 * w.gain,
+                             bandTint(i, 0.36, (0.72 + 10.80 * drive / (1 + 4.50 * drive)) * w.gain * pigment,
+                                      Math.sin(w.phase * 0.4) * 0.025),
+                             p('size') * w.scale * (0.88 + 0.16 * drive));
                     }
                 },
             };
@@ -4445,14 +4517,14 @@ const I18N_ZH = {
     'Lane count': '行数',
     'Lane spill (rows)': '溢出上下行数',
     'Silence stop (s)': '静默停止(秒)',
-    'Kick': '底鼓',
-    'Bass': '贝斯',
-    'Snare': '军鼓',
-    'Mid': '旋律',
-    'Presence': '中高频',
+    'Sub-low': '超低频',
+    'Low': '低频',
+    'Low-mid': '中低频',
+    'Mid': '中频',
+    'High-mid': '中高频',
     'Vocal': '人声',
-    'Hat': '踩镲',
-    'Air': '镲片',
+    'High': '高频',
+    'Ultra-high': '超高频',
     'Shockwave': '冲击波',
     'Lightning': '电弧',
     'Firework': '烟花',
