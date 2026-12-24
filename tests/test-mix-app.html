@@ -1836,13 +1836,13 @@ function bpmGate () {
    - breath: a 4-beat outward/inward puff through the velocity field plus
      a gentle vorticity swell;
    - pulse: a one-shot radial velocity kick (no dye), with a tiny glow only. */
-const BPM_BREATH_CURL_DEPTH = 0.38;
-const BPM_BREATH_FORCE = 1200;
+const BPM_BREATH_CURL_DEPTH = 0.50;
+const BPM_BREATH_FORCE = 1800;
 const BPM_BREATH_RADIUS = 0.19;
 const BPM_BREATH_BASE_BEATS = 4;
-const BPM_BREATH_GAP_MIN = 1;   // complete pulse intervals to rest after an exhale
-const BPM_BREATH_GAP_MAX = 3;
-const BPM_PULSE_FORCE = 420;
+const BPM_BREATH_GAP_MIN = 0;   // complete pulse intervals to rest after an exhale
+const BPM_BREATH_GAP_MAX = 2;
+const BPM_PULSE_FORCE = 650;
 const BPM_PULSE_GLOW = 0.06;
 function bpmBreathWave () {
     // Filled by updateBpmBreath() on the control window and mirrored over the
@@ -1868,19 +1868,23 @@ function bpmPulseImpulse (drive, barOnset) {
     const n = 12, radius = 0.065;
     const seed = bpmFx.pulseSeed || beat.beatCount || 1;
     const angle0 = (seed % 16) * 0.13;
-    const cx = bpmFx.pulseX, cy = bpmFx.pulseY;
+    const cy = bpmFx.pulseY;
     const amount = BPM_PULSE_FORCE * drive;
     const swirl = barOnset ? 0.30 : -0.20;
     const zero = { r: 0, g: 0, b: 0 };
-    for (let k = 0; k < n; k++) {
-        const a = angle0 + k / n * Math.PI * 2;
-        const ca = Math.cos(a), sa = Math.sin(a);
-        // Slightly uneven lobes/radius: more like a breathing membrane,
-        // less like a perfect target ring stamped over the picture.
-        const lobe = 0.68 + 0.32 * Math.sin(a * 3 + seed * 1.37);
-        const rr = radius * (0.86 + 0.14 * Math.sin(a * 2 + seed * 0.71));
-        splat(cx + ca * rr / aspect, cy + sa * rr,
-              (ca - sa * swirl) * amount * lobe, (sa + ca * swirl) * amount * lobe, zero, 2.4, 1.0);
+    // Both side anchors fire in the same impulse: the original 12-point radial
+    // pattern is simply drawn at its left copy and its right copy.
+    for (const cx of [bpmFx.pulseX, bpmFx.pulseX2]) {
+        for (let k = 0; k < n; k++) {
+            const a = angle0 + k / n * Math.PI * 2;
+            const ca = Math.cos(a), sa = Math.sin(a);
+            // Slightly uneven lobes/radius: more like a breathing membrane,
+            // less like a perfect target ring stamped over the picture.
+            const lobe = 0.68 + 0.32 * Math.sin(a * 3 + seed * 1.37);
+            const rr = radius * (0.86 + 0.14 * Math.sin(a * 2 + seed * 0.71));
+            splat(cx + ca * rr / aspect, cy + sa * rr,
+                  (ca - sa * swirl) * amount * lobe, (sa + ca * swirl) * amount * lobe, zero, 2.4, 1.0);
+        }
     }
 }
 
@@ -2353,14 +2357,14 @@ let lastBackboneAt = -Infinity;  // last kick/snare onset fed into beatTimes
 /* BPM motion choreography. Breath is an event that starts/ends on a pulse
    tick and lasts a whole number of pulse intervals. Each event picks one
    interior anchor and both its outward and inward halves stay there. Pulse
-   starts only from the left/right screen edge; spatial placement is sent to
+   fires simultaneously from the left/right screen edges (never top/bottom); spatial placement is sent to
    the output window together with the beat state. */
 const bpmFx = {
     breathWave: 0, breathActive: false, breathStart: 0,
     breathBeats: BPM_BREATH_BASE_BEATS, breathEvery: 0,
     breathX: 0.5, breathY: 0.5, breathRecent: [], nextBreathPulse: 0,
-    scheduleEvery: 0, breathSideLock: false,
-    pulseX: 0.5, pulseY: 0.5, pulseSeed: 1, lastPulseSide: -1,
+    scheduleEvery: 0,
+    pulseX: 0.5, pulseX2: 0.5, pulseY: 0.5, pulseSeed: 1,
 };
 
 function pickBreathAnchor () {
@@ -2390,7 +2394,6 @@ function pickBreathAnchor () {
 
 function updateBpmBreath () {
     const fx = bpmFx;
-    fx.breathSideLock = false;
     const every = Math.max(1, Math.round(config.BPM_EVERY));
     if (fx.scheduleEvery !== every) {
         // A changed pulse grid invalidates both the active event and its beat index.
@@ -2412,9 +2415,6 @@ function updateBpmBreath () {
         if (!(u >= 0 && u < 1) || fx.breathEvery !== every) {
             fx.breathActive = false;
             fx.breathWave = 0;
-            // The pulse on the closing beat still belongs to this breath's
-            // layout, so keep it on the opposite edge for this tick.
-            if (beat.beatOnset) fx.breathSideLock = true;
         } else {
             fx.breathWave = config.BPM_BREATH * bpmGate() * Math.sin(u * Math.PI * 2);
         }
@@ -2441,12 +2441,16 @@ function updateBpmBreath () {
 
 function aimBpmPulse () {
     const fx = bpmFx;
-    // Alternate normally; when a breath is active, fire from the opposite
-    // side of its interior anchor for clear spatial separation.
-    let side = fx.lastPulseSide === 0 ? 1 : 0;
-    if (fx.breathActive || fx.breathSideLock) side = fx.breathX < 0.5 ? 1 : 0;
-    fx.lastPulseSide = side;
-    fx.pulseX = side === 0 ? 0 : 1;
+    // Both left and right fire together; only the sides are used, so the
+    // central breath zone and the top/bottom band lanes stay separate.
+    // Keep each pulse anchored to the side but let almost the whole radial
+    // pattern live on-screen. At x=0/x=1 half of it was clipped and the
+    // remaining half felt like no reaction. 0.8× its horizontal radius is
+    // still a side-edge origin; only the outermost tip crosses the frame.
+    const aspect = canvas.width / Math.max(1, canvas.height);
+    const edgeInset = Math.min(0.085, 0.065 / aspect * 0.8);
+    fx.pulseX = edgeInset;
+    fx.pulseX2 = 1 - edgeInset;
     fx.pulseY = 0.5;
     fx.pulseSeed = beat.beatCount || 1;
 }
@@ -5398,7 +5402,7 @@ function linkBroadcastAudio (beatOnset = beat.beatOnset, barOnset = beat.barOnse
         // send its current wave and the chosen spatial origins to the output.
         bt: [beat.bpm, beat.phase, beat.confidence, beatOnset ? 1 : 0, barOnset ? 1 : 0,
              bpmFx.breathWave, bpmFx.breathX, bpmFx.breathY,
-             bpmFx.pulseX, bpmFx.pulseY, bpmFx.pulseSeed],
+             bpmFx.pulseX, bpmFx.pulseY, bpmFx.pulseSeed, bpmFx.pulseX2],
     });
 }
 function linkBroadcastBg (url) {
@@ -5486,6 +5490,7 @@ if (link) link.onmessage = (e) => {
                 bpmFx.pulseX = m.bt[8];
                 bpmFx.pulseY = m.bt[9];
                 bpmFx.pulseSeed = m.bt[10] || beat.beatCount || 1;
+                if (m.bt.length >= 12) bpmFx.pulseX2 = m.bt[11];
             }
         }
         if (m.vo) {
