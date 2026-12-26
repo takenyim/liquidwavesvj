@@ -1481,6 +1481,11 @@ const prismShader = compileShader(gl.FRAGMENT_SHADER, `
     }
     vec3 scene (vec2 p) {
         vec2 q = fold(p);
+        // Rotate AFTER folding: this moves the sampled source wedge itself
+        // around the frame, so purple/gold/blue regions take turns feeding
+        // the rosette instead of endlessly reflecting one cyan sector.
+        float cr = cos(uRotation), sr = sin(uRotation);
+        q = vec2(q.x * cr - q.y * sr, q.x * sr + q.y * cr);
         return texture2D(uTexture, reflectUv(vec2(q.x / uAspect + 0.5, q.y + 0.5))).rgb;
     }
     void main () {
@@ -1491,8 +1496,6 @@ const prismShader = compileShader(gl.FRAGMENT_SHADER, `
             return;
         }
         vec2 p = vec2((vUv.x - 0.5) * uAspect, vUv.y - 0.5);
-        float cr = cos(uRotation), sr = sin(uRotation);
-        p = vec2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
         float fringe = 0.012 * s;
         vec3 center = scene(p);
         vec3 red = scene(p * (1.0 - fringe));
@@ -1503,6 +1506,11 @@ const prismShader = compileShader(gl.FRAGMENT_SHADER, `
         gl_FragColor = vec4(mix(original, prism, smoothstep(0.0, 1.0, s)), 1.0);
     }
 `);
+// Start in the cyan-core/gold-halo slice of the Bands palette, then sweep
+// through green and purple roughly every few seconds. 0.16 rad/s is a full
+// colour cycle in ~39s instead of the old static-looking ~140s.
+const PRISM_ROTATION_SPEED = 0.16;
+const PRISM_INITIAL_ROTATION = 75 * Math.PI / 180;
 
 /* ================================================================
    Fullscreen quad
@@ -1890,7 +1898,7 @@ function renderPrism () {
     prismProgram.bind();
     gl.uniform1i(prismProgram.uniforms.uTexture, prismScene.attach(0));
     gl.uniform1f(prismProgram.uniforms.uStrength, Math.min(1, Math.max(0, config.FILTER_STRENGTH / 100)));
-    gl.uniform1f(prismProgram.uniforms.uRotation, simTime * 0.045);
+    gl.uniform1f(prismProgram.uniforms.uRotation, PRISM_INITIAL_ROTATION + simTime * PRISM_ROTATION_SPEED);
     gl.uniform1f(prismProgram.uniforms.uAspect, gl.drawingBufferWidth / Math.max(1, gl.drawingBufferHeight));
     blit(null);
 }
