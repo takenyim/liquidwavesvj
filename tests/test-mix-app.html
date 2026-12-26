@@ -25,12 +25,6 @@
         --hairline-strong: #646262;
         --on-dark: #fdfcfc;
         --on-dark-mute: #9a9898;
-        /* Smoke-glass HUD: the chrome must stay legible over white fluid too. */
-        --hud-bg: rgba(7, 12, 19, 0.78);
-        --hud-bg-strong: rgba(7, 12, 19, 0.84);
-        --hud-mute: #c3c7cf;
-        --hud-edge: rgba(255, 255, 255, 0.13);
-        --hud-shadow: 0 2px 14px rgba(0, 0, 0, 0.22);
         --danger: #ff3b30;
         --success: #30d158;
         --font-mono: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', SFMono-Regular,
@@ -57,49 +51,38 @@
     .ui { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
     .ui > * { pointer-events: auto; }
 
-    /* ---------- top chrome: dark smoked-glass HUD ----------
-       Canvas colours are arbitrary. White type alone disappears on a pale
-       background, so every control sits on its own dark translucent surface.
-       The art remains visible through the glass; no global light/dark theme
-       switch or per-frame contrast sampling is needed. */
+    /* ---------- top chrome ---------- */
     .title {
-        position: absolute; top: 18px; left: 20px;
-        padding: 6px 8px; border: 1px solid var(--hud-edge); border-radius: 4px;
-        background: var(--hud-bg-strong); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
-        box-shadow: var(--hud-shadow);
+        position: absolute; top: var(--xl); left: 28px;
         font-weight: 700; font-size: 14px; color: var(--on-dark);
-    }
-    .bpm-cluster {
-        position: absolute; top: var(--xl); left: 50%; transform: translateX(-50%);
-        display: flex; flex-direction: column; align-items: center; gap: 3px;
-        padding: 5px 10px; border: 1px solid var(--hud-edge); border-radius: 4px;
-        background: var(--hud-bg); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-        box-shadow: var(--hud-shadow); pointer-events: none; z-index: 4;
     }
     .bpm-display {
+        position: absolute; top: var(--xl); left: 50%;
+        transform: translateX(-50%);
         font-weight: 700; font-size: 14px; color: var(--on-dark);
-        letter-spacing: 0.05em; white-space: nowrap;
+        opacity: 0.85; letter-spacing: 0.05em;
+        z-index: 4; pointer-events: none;
     }
     .level-display {
-        font-weight: 600; font-size: 12px; color: var(--hud-mute);
-        letter-spacing: 0.06em; white-space: nowrap;
+        position: absolute; top: calc(var(--xl) + 22px); left: 50%;
+        transform: translateX(-50%);
+        font-weight: 600; font-size: 12px; color: var(--on-dark-mute);
+        opacity: 0.8; letter-spacing: 0.06em;
+        z-index: 4; pointer-events: none;
     }
     .modes, .filters {
-        position: absolute; right: 28px; width: max-content;
+        position: absolute; right: 28px;
         display: flex; gap: 0;
         overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
-        border: 1px solid var(--hud-edge); border-radius: 4px;
-        background: var(--hud-bg); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
-        box-shadow: var(--hud-shadow);
     }
     .modes::-webkit-scrollbar, .filters::-webkit-scrollbar { display: none; }
-    .modes { top: 18px; left: auto; max-width: calc(100vw - 224px); }
-    .filters { top: 55px; left: auto; max-width: calc(100vw - 178px); }
+    .modes { top: var(--xl); left: 196px; }
+    .filters { top: 56px; left: 150px; }
     .modes button:first-child, .filters button:first-child { margin-left: auto; }
     .modes button, .filters button {
         background: none; border: none;
         border-bottom: 2px solid transparent;
-        color: var(--hud-mute);
+        color: var(--on-dark-mute);
         font: 500 14px/1 var(--font-mono);
         cursor: pointer; padding: 8px 16px; flex-shrink: 0;
         transition: color 0.15s ease, border-color 0.15s ease;
@@ -113,21 +96,18 @@
        (especially with wider English labels). Park the readouts below
        the filters so they never cover a button; 1920px+ has room at top. */
     @media (max-width: 1919px) {
-        .bpm-cluster { top: 126px; }
+        .bpm-display { top: 126px; }
+        .level-display { top: 148px; }
     }
 
     /* ---------- footer ---------- */
     .footer-left, .footer-center, .mic-status {
-        position: absolute; bottom: 20px;
-        padding: 4px 8px; line-height: 1.3;
-        border: 1px solid var(--hud-edge); border-radius: 4px;
-        background: var(--hud-bg); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-        box-shadow: var(--hud-shadow);
-        font-size: 12px; color: var(--hud-mute);
+        position: absolute; bottom: var(--xl);
+        font-size: 12px; color: var(--on-dark-mute);
     }
-    .footer-left { left: 20px; }
+    .footer-left { left: 28px; }
     .footer-center { left: 50%; transform: translateX(-50%); }
-    .mic-status { right: 20px; display: flex; align-items: center; gap: var(--sm); }
+    .mic-status { right: 28px; display: flex; align-items: center; gap: var(--sm); }
     .mic-dot::before { content: '[ ]'; }
     .mic-dot.active { color: var(--success); }
     .mic-dot.active::before { content: '[●]'; }
@@ -135,16 +115,14 @@
     /* ---------- bracketed toggles ---------- */
     .panel-toggle, .present-toggle {
         position: absolute;
-        padding: 5px 8px; border: 1px solid var(--hud-edge); border-radius: 4px;
-        background: var(--hud-bg); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-        box-shadow: var(--hud-shadow);
-        color: var(--hud-mute);
+        background: none; border: none;
+        color: var(--on-dark-mute);
         font: 500 12px/1 var(--font-mono);
-        cursor: pointer; z-index: 6;
+        cursor: pointer; padding: 0; z-index: 6;
         transition: color 0.15s ease, opacity 0.2s ease, bottom 0.25s ease;
     }
-    .panel-toggle { top: 58px; left: 20px; }
-    .present-toggle { bottom: 56px; right: 20px; }
+    .panel-toggle { top: 56px; left: 28px; }
+    .present-toggle { bottom: 60px; right: 28px; }
     .panel-toggle:hover, .present-toggle:hover,
     .panel-toggle.open { color: var(--on-dark); }
     .panel-toggle::before { content: '[+] '; }
@@ -153,22 +131,18 @@
     .present-toggle.active::before { content: '[-] '; }
 
     body.presenting .title, body.presenting .modes, body.presenting .filters,
-    body.presenting .post-fx,
     body.presenting .panel-toggle, body.presenting .footer-left,
     body.presenting .footer-center, body.presenting .mic-status,
     body.presenting .panel { display: none !important; }
     body.presenting .present-toggle { opacity: 0.25; bottom: 24px; }
 
     .lang-toggle {
-        position: absolute; bottom: 84px; right: 20px;
+        position: absolute; bottom: 88px; right: 28px;
         display: flex; align-items: center; gap: 4px; z-index: 6;
-        padding: 4px 8px; border: 1px solid var(--hud-edge); border-radius: 4px;
-        background: var(--hud-bg); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-        box-shadow: var(--hud-shadow);
-        font: 500 12px/1 var(--font-mono); color: var(--hud-mute);
+        font: 500 12px/1 var(--font-mono); color: var(--on-dark-mute);
         transition: opacity 0.2s ease, bottom 0.25s ease;
     }
-    .lang-opt { background: none; border: none; color: var(--hud-mute); font: inherit; padding: 0 2px; cursor: pointer; }
+    .lang-opt { background: none; border: none; color: var(--on-dark-mute); font: inherit; padding: 0 2px; cursor: pointer; }
     .lang-opt:hover, .lang-opt.active { color: var(--on-dark); }
     body.presenting .lang-toggle { opacity: 0.25; bottom: 52px; }
     body.presenting .lang-toggle:hover { opacity: 1; }
@@ -289,7 +263,7 @@
     .filter-str[hidden] { display: none; }
     .filter-str input {
         -webkit-appearance: none; appearance: none;
-        width: 90px; height: 1px; background: var(--hud-mute);
+        width: 90px; height: 1px; background: var(--on-dark-mute);
         outline: none; cursor: pointer;
     }
     .filter-str input::-webkit-slider-thumb {
@@ -307,20 +281,20 @@
         display: flex; align-items: center;
         max-width: calc(100vw - 56px);
         padding: 2px 4px 2px 10px;
-        background: var(--hud-bg);
-        border: 1px solid var(--hud-edge); border-left: 2px solid rgba(253, 252, 252, 0.44);
-        border-radius: 4px; box-shadow: var(--hud-shadow);
-        -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+        background: rgba(253, 252, 252, 0.055);
+        border-left: 2px solid rgba(253, 252, 252, 0.28);
+        border-radius: 2px;
+        -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
     }
     .post-fx-label {
         margin-right: 7px; white-space: nowrap;
         font: 600 10px/1 var(--font-mono); letter-spacing: 0.14em;
-        color: var(--hud-mute);
+        color: var(--on-dark-mute);
     }
     .post-fx button {
         flex-shrink: 0; cursor: pointer;
         padding: 6px 9px; border: 1px solid transparent; border-radius: 2px;
-        background: transparent; color: var(--hud-mute);
+        background: transparent; color: var(--on-dark-mute);
         font: 500 12px/1 var(--font-mono);
     }
     .post-fx button:hover { color: var(--on-dark); }
@@ -603,17 +577,14 @@
 
     /* ---------- mobile ---------- */
     @media (max-width: 720px) {
-        .title { top: 10px; left: 8px; padding: 5px 7px; font-size: 12px; }
-        .modes, .filters { width: auto; max-width: none; }
+        .title { top: 12px; left: 14px; font-size: 12px; }
         .modes { top: 10px; left: 150px; right: 12px; }
         .modes button { padding: 6px 8px; font-size: 12px; }
         .filters { top: 40px; left: 14px; right: 12px; }
         .filters button { padding: 6px 8px; font-size: 11px; }
         .filters button:first-child { margin-left: 0; }
-        .panel-toggle { top: 110px; left: 12px; }
+        .panel-toggle { top: 72px; left: 14px; }
         .post-fx { top: 72px; right: 12px; max-width: calc(100vw - 24px); }
-        .post-fx .filter-str { padding: 0 6px; }
-        .post-fx .filter-str input { width: 64px; }
         .panel-toggle.open { visibility: hidden; }
         .footer-left, .footer-center { display: none; }
         .mic-status { bottom: 38px; right: 14px; font-size: 11px; }
@@ -641,10 +612,8 @@
 
     <div class="ui">
         <div class="title">YimsWaveVJsystem</div>
-        <div class="bpm-cluster">
-            <div class="bpm-display" id="bpm-display">-- BPM</div>
-            <div class="level-display" id="level-display">0%</div>
-        </div>
+        <div class="bpm-display" id="bpm-display">-- BPM</div>
+        <div class="level-display" id="level-display">0%</div>
         <button class="panel-toggle" id="panel-toggle" data-i18n="Settings">Settings</button>
 
         <div class="modes" id="modes">
