@@ -25,6 +25,8 @@
         --hairline-strong: #646262;
         --on-dark: #fdfcfc;
         --on-dark-mute: #9a9898;
+        --overprint-soft: #e1e1e1;
+        --overprint-shadow: #071019;
         --danger: #ff3b30;
         --success: #30d158;
         --font-mono: ui-monospace, 'Cascadia Mono', 'JetBrains Mono', SFMono-Regular,
@@ -48,25 +50,37 @@
 
     canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 
-    .ui { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
-    .ui > * { pointer-events: auto; }
+    /* Negative Overprint HUD. The chrome is not a card: each text cluster is
+       a white difference-blend ink layer. On dark art it stays white; on pale
+       art it becomes dark ink; over saturated colour it turns into that
+       colour's complement. No persistent backplates or blur panels.
+       The ink guard in JS only switches an individual cluster to normal
+       black/white ink when difference would lose contrast on midtones. */
+    .ui { position: absolute; inset: 0; pointer-events: none; }
+    .ui > * {
+        pointer-events: auto; z-index: 3;
+        --hud-ink: var(--on-dark); --hud-soft: var(--overprint-soft);
+        color: var(--hud-ink); mix-blend-mode: difference;
+    }
+    .ui > *.ink-solid-dark { mix-blend-mode: normal; --hud-ink: var(--overprint-shadow); --hud-soft: #172431; }
+    .ui > *.ink-solid-light { mix-blend-mode: normal; --hud-ink: var(--on-dark); --hud-soft: var(--overprint-soft); }
 
     /* ---------- top chrome ---------- */
     .title {
         position: absolute; top: var(--xl); left: 28px;
-        font-weight: 700; font-size: 14px; color: var(--on-dark);
+        font-weight: 700; font-size: 14px; color: var(--hud-ink);
     }
     .bpm-display {
         position: absolute; top: var(--xl); left: 50%;
         transform: translateX(-50%);
-        font-weight: 700; font-size: 14px; color: var(--on-dark);
+        font-weight: 700; font-size: 14px; color: var(--hud-ink);
         opacity: 0.85; letter-spacing: 0.05em;
         z-index: 4; pointer-events: none;
     }
     .level-display {
         position: absolute; top: calc(var(--xl) + 22px); left: 50%;
         transform: translateX(-50%);
-        font-weight: 600; font-size: 12px; color: var(--on-dark-mute);
+        font-weight: 600; font-size: 12px; color: var(--hud-soft);
         opacity: 0.8; letter-spacing: 0.06em;
         z-index: 4; pointer-events: none;
     }
@@ -82,15 +96,15 @@
     .modes button, .filters button {
         background: none; border: none;
         border-bottom: 2px solid transparent;
-        color: var(--on-dark-mute);
+        color: var(--hud-soft);
         font: 500 14px/1 var(--font-mono);
         cursor: pointer; padding: 8px 16px; flex-shrink: 0;
         transition: color 0.15s ease, border-color 0.15s ease;
     }
     .filters button { font-size: 12px; padding: 6px 10px; }
-    .modes button:hover, .filters button:hover { color: var(--on-dark); }
+    .modes button:hover, .filters button:hover { color: var(--hud-ink); }
     .modes button.active, .filters button.active {
-        color: var(--on-dark); border-bottom-color: var(--ash);
+        color: var(--hud-ink); border-bottom-color: var(--ash);
     }
     /* Mid-width screens: the right-aligned mode row reaches the center
        (especially with wider English labels). Park the readouts below
@@ -103,7 +117,7 @@
     /* ---------- footer ---------- */
     .footer-left, .footer-center, .mic-status {
         position: absolute; bottom: var(--xl);
-        font-size: 12px; color: var(--on-dark-mute);
+        font-size: 12px; color: var(--hud-soft);
     }
     .footer-left { left: 28px; }
     .footer-center { left: 50%; transform: translateX(-50%); }
@@ -116,7 +130,7 @@
     .panel-toggle, .present-toggle {
         position: absolute;
         background: none; border: none;
-        color: var(--on-dark-mute);
+        color: var(--hud-soft);
         font: 500 12px/1 var(--font-mono);
         cursor: pointer; padding: 0; z-index: 6;
         transition: color 0.15s ease, opacity 0.2s ease, bottom 0.25s ease;
@@ -124,7 +138,7 @@
     .panel-toggle { top: 56px; left: 28px; }
     .present-toggle { bottom: 60px; right: 28px; }
     .panel-toggle:hover, .present-toggle:hover,
-    .panel-toggle.open { color: var(--on-dark); }
+    .panel-toggle.open { color: var(--hud-ink); }
     .panel-toggle::before { content: '[+] '; }
     .panel-toggle.open::before { content: '[-] '; }
     .present-toggle::before { content: '[+] '; }
@@ -139,11 +153,11 @@
     .lang-toggle {
         position: absolute; bottom: 88px; right: 28px;
         display: flex; align-items: center; gap: 4px; z-index: 6;
-        font: 500 12px/1 var(--font-mono); color: var(--on-dark-mute);
+        font: 500 12px/1 var(--font-mono); color: var(--hud-soft);
         transition: opacity 0.2s ease, bottom 0.25s ease;
     }
-    .lang-opt { background: none; border: none; color: var(--on-dark-mute); font: inherit; padding: 0 2px; cursor: pointer; }
-    .lang-opt:hover, .lang-opt.active { color: var(--on-dark); }
+    .lang-opt { background: none; border: none; color: var(--hud-soft); font: inherit; padding: 0 2px; cursor: pointer; }
+    .lang-opt:hover, .lang-opt.active { color: var(--hud-ink); }
     body.presenting .lang-toggle { opacity: 0.25; bottom: 52px; }
     body.presenting .lang-toggle:hover { opacity: 1; }
 
@@ -153,7 +167,7 @@
         position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
         font: 500 12px/1.7 var(--font-mono); color: var(--on-dark-mute);
         background: rgba(0, 0, 0, 0.55); padding: 4px 14px; border-radius: 3px;
-        z-index: 60; display: none; white-space: nowrap;
+        z-index: 60; display: none; white-space: nowrap; mix-blend-mode: normal;
     }
     #out-status.show { display: block; }
     #blackout { position: fixed; inset: 0; background: #000; z-index: 999; display: none; }
@@ -263,16 +277,16 @@
     .filter-str[hidden] { display: none; }
     .filter-str input {
         -webkit-appearance: none; appearance: none;
-        width: 90px; height: 1px; background: var(--on-dark-mute);
+        width: 90px; height: 1px; background: var(--hud-soft);
         outline: none; cursor: pointer;
     }
     .filter-str input::-webkit-slider-thumb {
         -webkit-appearance: none; width: 10px; height: 10px; border-radius: 0;
-        background: var(--on-dark); cursor: pointer; border: none;
+        background: var(--hud-ink); cursor: pointer; border: none;
     }
     .filter-str input::-moz-range-thumb {
         width: 10px; height: 10px; border: none; border-radius: 0;
-        background: var(--on-dark); cursor: pointer;
+        background: var(--hud-ink); cursor: pointer;
     }
     /* Third row: WebGL post-processing layers. Deliberately styled as their
        own labelled layer, independent of the CSS appearance filters above. */
@@ -281,27 +295,27 @@
         display: flex; align-items: center;
         max-width: calc(100vw - 56px);
         padding: 2px 4px 2px 10px;
-        background: rgba(253, 252, 252, 0.055);
-        border-left: 2px solid rgba(253, 252, 252, 0.28);
-        border-radius: 2px;
-        -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+        background: none;
+        border-left: 2px solid rgba(253, 252, 252, 0.50);
+        border-radius: 0;
     }
     .post-fx-label {
         margin-right: 7px; white-space: nowrap;
         font: 600 10px/1 var(--font-mono); letter-spacing: 0.14em;
-        color: var(--on-dark-mute);
+        color: var(--hud-soft);
     }
     .post-fx button {
         flex-shrink: 0; cursor: pointer;
         padding: 6px 9px; border: 1px solid transparent; border-radius: 2px;
-        background: transparent; color: var(--on-dark-mute);
+        background: transparent; color: var(--hud-soft);
         font: 500 12px/1 var(--font-mono);
     }
-    .post-fx button:hover { color: var(--on-dark); }
+    .post-fx button:hover { color: var(--hud-ink); }
     .post-fx button.active {
-        color: var(--on-dark);
-        border-color: rgba(253, 252, 252, 0.28);
-        background: rgba(253, 252, 252, 0.10);
+        color: var(--hud-ink);
+        border-color: transparent;
+        border-bottom-color: rgba(253, 252, 252, 0.90);
+        background: transparent;
     }
 
     /* ---------- settings panel ---------- */
@@ -1938,7 +1952,7 @@ function renderPrism () {
 }
 
 function render () {
-    if (currentFilter === 'ASCII') { renderAscii(); return; }
+    if (currentFilter === 'ASCII') { renderAscii(); updateOverlayInk(); return; }
     displayProgram.bind();
     gl.uniform2f(displayProgram.uniforms.texelSize, dye.texelSizeX, dye.texelSizeY);
     gl.uniform1i(displayProgram.uniforms.uTexture, dye.read.attach(0));
@@ -1958,6 +1972,75 @@ function render () {
         renderPrism();
     } else {
         blit(null);
+    }
+    updateOverlayInk();
+}
+
+/* ------------------------------------------------------------------------
+   Negative Overprint: midtone guard.
+   White difference-blended ink has excellent contrast on dark and pale art,
+   and turns into lively complementary colours over saturated art. It has a
+   dead zone around mid-grey, where abs(backdrop - white) equals the backdrop.
+   Four times a second we read a tiny copy of the finished WebGL frame and
+   check only the areas behind the transparent HUD clusters. If a cluster is
+   in that dead zone, only that cluster switches to normal dark or light ink
+   (whichever has more contrast). No backdrop cards are added and the normal
+   bright/dark case stays a pure blend-mode layer.
+   ------------------------------------------------------------------------ */
+const INK_PROBE_W = 96, INK_PROBE_H = 54;
+const inkLight = [253, 252, 252], inkSoft = [225, 225, 225];
+const inkDark = [7, 16, 25];
+const inkProbe = document.createElement('canvas');
+inkProbe.width = INK_PROBE_W; inkProbe.height = INK_PROBE_H;
+const inkProbeCtx = inkProbe.getContext('2d', { willReadFrequently: true });
+let inkProbeNext = 0;
+function linearChannel (v) {
+    v /= 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+function relativeLuminance (rgb) {
+    return 0.2126 * linearChannel(rgb[0]) + 0.7152 * linearChannel(rgb[1]) + 0.0722 * linearChannel(rgb[2]);
+}
+function contrastBetween (a, b) {
+    const la = relativeLuminance(a), lb = relativeLuminance(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+function differenceInk (backdrop, ink) {
+    return [Math.abs(backdrop[0] - ink[0]), Math.abs(backdrop[1] - ink[1]), Math.abs(backdrop[2] - ink[2])];
+}
+function updateOverlayInk (now) {
+    const clock = typeof now === 'number' ? now : performance.now();
+    if (clock < inkProbeNext) return;
+    inkProbeNext = clock + 250;
+    const ui = document.querySelector('.ui');
+    if (!ui || !inkProbeCtx) return;
+    const frameRect = gl.canvas.getBoundingClientRect();
+    if (frameRect.width < 1 || frameRect.height < 1) return;
+    inkProbeCtx.drawImage(gl.canvas, 0, 0, INK_PROBE_W, INK_PROBE_H);
+    const pixels = inkProbeCtx.getImageData(0, 0, INK_PROBE_W, INK_PROBE_H).data;
+    for (const el of ui.children) {
+        if (el.id === 'out-status') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) continue;
+        let diffLight = 99, diffSoft = 99, solidLight = 99, solidDark = 99;
+        for (const fx of [.08, .30, .50, .70, .92]) {
+            for (const fy of [.30, .68]) {
+                const x = rect.left - frameRect.left + rect.width * fx;
+                const y = rect.top - frameRect.top + rect.height * fy;
+                const ix = Math.min(INK_PROBE_W - 1, Math.max(0, Math.floor(x / frameRect.width * INK_PROBE_W)));
+                const iy = Math.min(INK_PROBE_H - 1, Math.max(0, Math.floor(y / frameRect.height * INK_PROBE_H)));
+                const p = (iy * INK_PROBE_W + ix) * 4;
+                const bg = [pixels[p], pixels[p + 1], pixels[p + 2]];
+                diffLight = Math.min(diffLight, contrastBetween(bg, differenceInk(bg, inkLight)));
+                diffSoft = Math.min(diffSoft, contrastBetween(bg, differenceInk(bg, inkSoft)));
+                solidLight = Math.min(solidLight, contrastBetween(bg, inkLight));
+                solidDark = Math.min(solidDark, contrastBetween(bg, inkDark));
+            }
+        }
+        const useSolid = diffLight < 4.5 || diffSoft < 4.2;
+        const darkInk = solidDark >= solidLight;
+        el.classList.toggle('ink-solid-dark', useSolid && darkInk);
+        el.classList.toggle('ink-solid-light', useSolid && !darkInk);
     }
 }
 
