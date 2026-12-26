@@ -605,7 +605,7 @@
         .panel-toggle { top: 108px; left: 14px; }
         .post-fx { top: 72px; right: 12px; max-width: calc(100vw - 24px); padding-left: 8px; }
         .post-fx-label { margin-right: 4px; letter-spacing: 0.08em; }
-        .post-fx button { padding: 6px 7px; }
+        .post-fx button { padding: 6px 6px; }
         .post-fx .filter-str { padding: 0 4px; }
         .post-fx .filter-str input { width: 58px; }
         .footer-left, .footer-center { display: none; }
@@ -669,6 +669,7 @@
             <button type="button" data-post="NONE" class="active" data-i18n="Off">Off</button>
             <button type="button" data-post="PRISM" data-i18n="Prism">Prism</button>
             <button type="button" data-post="RIPPLE" data-i18n="Ripple Glass">Ripple Glass</button>
+            <button type="button" data-post="ECHO" data-i18n="Echo">Echo</button>
             <span class="filter-str" id="post-str" hidden>
                 <input type="range" min="0" max="100" step="1" data-config="POST_STRENGTH" data-i18n-title="Post FX strength" title="Post FX strength">
             </span>
@@ -1667,6 +1668,9 @@ const prismShader = compileShader(gl.FRAGMENT_SHADER, `
 // colour cycle in ~39s instead of the old static-looking ~140s.
 const PRISM_ROTATION_SPEED = 0.16;
 const PRISM_INITIAL_ROTATION = 75 * Math.PI / 180;
+const ECHO_LIFETIME = 1.15;         // seconds at full post strength
+const ECHO_SWIRL = 0.16;            // rad/s at full strength
+const ECHO_GROWTH = 0.10;           // outward expansion / second at full strength
 
 /* Ripple Glass: the finished picture seen through a thick, softly moving
    lens. A radial swell bends the centre gently; two outward-travelling
@@ -1719,6 +1723,40 @@ const rippleShader = compileShader(gl.FRAGMENT_SHADER, `
     }
 `);
 
+/* Echo / afterimage: light-painting feedback. The previous finished frame is
+   pulled toward the centre, turned a little and decayed, then composited
+   with max(current, history). Old light expands into luminous ghost ribbons
+   while new hits stay crisp. Max never adds energy, so long shows cannot
+   accumulate into a white-out. The history buffers ping-pong every frame. */
+const echoShader = compileShader(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    precision highp sampler2D;
+    varying vec2 vUv;
+    uniform sampler2D uCurrent;
+    uniform sampler2D uHistory;
+    uniform float uDecay;
+    uniform float uAngle;
+    uniform float uScale;
+    uniform float uAspect;
+
+    vec2 reflectUv (vec2 uv) {
+        uv = mod(uv, 2.0);
+        return 1.0 - abs(uv - 1.0);
+    }
+    void main () {
+        vec3 current = texture2D(uCurrent, vUv).rgb;
+        vec2 p = vUv - 0.5;
+        p.x *= uAspect;
+        float c = cos(uAngle), s = sin(uAngle);
+        // Inverse-map a slightly expanded / rotated previous frame.
+        p = vec2(c * p.x + s * p.y, -s * p.x + c * p.y) / uScale;
+        p.x /= uAspect;
+        vec2 oldUv = reflectUv(p + 0.5);
+        vec3 ghost = texture2D(uHistory, oldUv).rgb * uDecay;
+        gl_FragColor = vec4(max(current, ghost), 1.0);
+    }
+`);
+
 /* ================================================================
    Fullscreen quad
    ================================================================ */
@@ -1764,6 +1802,7 @@ const displayProgram         = new Program(baseVertexShader, displayShader);
 const asciiProgram           = new Program(baseVertexShader, asciiShader);
 const prismProgram           = new Program(baseVertexShader, prismShader);
 const rippleProgram          = new Program(baseVertexShader, rippleShader);
+const echoProgram            = new Program(baseVertexShader, echoShader);
 
 /* ================================================================
    Framebuffers
@@ -1772,6 +1811,8 @@ let dye, velocity, divergence, curl, pressure;
 let vocalDye;                      // voice-only dye layer, composited on top
 let bgLayer;                       // advected copy of the imported background image
 let postScene;                     // final RGBA frame before the selected WebGL Post FX
+let echoScene = null;              // ping-pong history for the temporal Echo layer
+let echoHistoryValid = false;
 let bgPristine = null;             // untouched upload, restore source (texture)
 let bgSourceCanvas = null;         // CPU copy, used for band-color extraction
 let bgImgAspect = 1;
@@ -1853,6 +1894,9 @@ function initFramebuffers () {
     bgLayer = createDoubleFBO(dyeRes.width, dyeRes.height, rgba.internalFormat, rgba.format, texType, filtering);
     postScene = createFBO(gl.drawingBufferWidth, gl.drawingBufferHeight,
                           gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    echoScene = createDoubleFBO(gl.drawingBufferWidth, gl.drawingBufferHeight,
+                               gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+    echoHistoryValid = false;
     if (hasBgImage) redrawBackground();
 }
 
@@ -2100,7 +2144,7 @@ function bpmExposure () {
 }
 
 function postActive () {
-    return (currentPost === 'PRISM' || currentPost === 'RIPPLE') &&
+    return (currentPost === 'PRISM' || currentPost === 'RIPPLE' || currentPost === 'ECHO') &&
         config.POST_STRENGTH > 0.01 && !!postScene;
 }
 function renderPrism () {
@@ -2119,8 +2163,30 @@ function renderRippleGlass () {
     gl.uniform1f(rippleProgram.uniforms.uAspect, gl.drawingBufferWidth / Math.max(1, gl.drawingBufferHeight));
     blit(null);
 }
+function renderEcho () {
+    const s = Math.min(1, Math.max(0, config.POST_STRENGTH / 100));
+    const lifetime = ECHO_LIFETIME * Math.pow(s, 1.3);
+    const decay = echoHistoryValid ? Math.exp(-lastFrameDt / Math.max(0.001, lifetime)) : 0;
+    const angle = ECHO_SWIRL * Math.pow(s, 0.7) * lastFrameDt;
+    const scale = Math.exp(ECHO_GROWTH * Math.pow(s, 0.8) * lastFrameDt);
+    echoProgram.bind();
+    gl.uniform1i(echoProgram.uniforms.uCurrent, postScene.attach(0));
+    gl.uniform1i(echoProgram.uniforms.uHistory, echoScene.read.attach(1));
+    gl.uniform1f(echoProgram.uniforms.uDecay, decay);
+    gl.uniform1f(echoProgram.uniforms.uAngle, angle);
+    gl.uniform1f(echoProgram.uniforms.uScale, scale);
+    gl.uniform1f(echoProgram.uniforms.uAspect, gl.drawingBufferWidth / Math.max(1, gl.drawingBufferHeight));
+    blit(echoScene.write);
+    echoScene.swap();
+    echoHistoryValid = true;
+    // Present this frame's accumulated light without waiting for another rAF.
+    copyProgram.bind();
+    gl.uniform1i(copyProgram.uniforms.uTexture, echoScene.read.attach(0));
+    blit(null);
+}
 
 function render () {
+    if (currentPost !== 'ECHO') echoHistoryValid = false;
     if (currentFilter === 'ASCII') { renderAscii(); updateOverlayInk(); return; }
     displayProgram.bind();
     gl.uniform2f(displayProgram.uniforms.texelSize, dye.texelSizeX, dye.texelSizeY);
@@ -2139,8 +2205,10 @@ function render () {
     if (postActive()) {
         blit(postScene);
         if (currentPost === 'PRISM') renderPrism();
-        else renderRippleGlass();
+        else if (currentPost === 'RIPPLE') renderRippleGlass();
+        else renderEcho();
     } else {
+        echoHistoryValid = false;
         blit(null);
     }
     updateOverlayInk();
@@ -4805,6 +4873,7 @@ window.addEventListener('pointercancel', releasePointer);
    Main loop
    ================================================================ */
 let lastTime = performance.now();
+let lastFrameDt = 1 / 60;          // real frame step for temporal Post FX (capped in frame)
 let silenceTime = 0;
 let bpmShown = -1;
 let levelShown = -1;
@@ -4832,6 +4901,7 @@ function frame () {
     let dt = (now - lastTime) / 1000;
     lastTime = now;
     dt = Math.min(dt, 1 / 30);
+    lastFrameDt = dt;
     simTime += dt;
 
     fpsFrames++;
@@ -4931,6 +5001,7 @@ const I18N_ZH = {
     'Matrix': '矩阵',
     'Prism': '棱镜',
     'Ripple Glass': '水波玻璃',
+    'Echo': '余像',
     'Post FX': '后处理',
     'Post FX strength': '后处理强度',
     'Off': '关闭',
@@ -5632,7 +5703,7 @@ function applyState (s) {
         // config sliders for mode keys were saved; keep saved values
     }
     const legacyPrism = s.filter === 'PRISM';
-    currentPost = (s.post === 'PRISM' || s.post === 'RIPPLE' || s.post === 'NONE') ? s.post : (legacyPrism ? 'PRISM' : 'NONE');
+    currentPost = (s.post === 'PRISM' || s.post === 'RIPPLE' || s.post === 'ECHO' || s.post === 'NONE') ? s.post : (legacyPrism ? 'PRISM' : 'NONE');
     updatePostFxUI();
     const cssFilter = legacyPrism ? 'NONE' : s.filter;
     if (cssFilter && document.querySelector(`#filters button[data-filter="${cssFilter}"]`)) {
