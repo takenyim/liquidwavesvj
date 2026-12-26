@@ -258,6 +258,11 @@
         background: repeating-linear-gradient(0deg,
             rgba(0,18,0,calc(0.25 * var(--fs))) 0 1px, transparent 1px 3px);
     }
+    /* Prism is a true geometric post-process in WebGL, not a CSS overlay. */
+    .filter-overlay[data-filter="PRISM"] {
+        backdrop-filter: none; -webkit-backdrop-filter: none;
+        background: none;
+    }
     /* strength slider lives in the filter row, visible while a filter is on */
     .filter-str { display: flex; align-items: center; padding: 0 12px; flex-shrink: 0; }
     .filter-str[hidden] { display: none; }
@@ -606,8 +611,9 @@
             <button data-filter="GRAIN" data-i18n="Grain">Grain</button>
             <button data-filter="VIGNETTE" data-i18n="Vignette">Vignette</button>
             <button data-filter="POP" data-i18n="Pop">Pop</button>
-            <button data-filter="ASCII" data-i18n="ASCII">ASCII</button>
-            <button data-filter="MATRIX" data-i18n="Matrix">Matrix</button>
+        <button data-filter="ASCII" data-i18n="ASCII">ASCII</button>
+        <button data-filter="MATRIX" data-i18n="Matrix">Matrix</button>
+        <button data-filter="PRISM" data-i18n="Prism">Prism</button>
             <span class="filter-str" id="filter-str" hidden>
                 <input type="range" min="0" max="100" step="1" data-config="FILTER_STRENGTH" data-i18n-title="Filter strength" title="Filter strength">
             </span>
@@ -1542,6 +1548,61 @@ const asciiShader = compileShader(gl.FRAGMENT_SHADER, `
     }
 `);
 
+/* Prism / kaleidoscope: a geometric post-process on the finished display
+   frame. Six angle-folded mirrors make twelve petals; R and B sample at
+   slightly different radii for a restrained spectral fringe. Reflecting
+   coordinates keeps every corner sampled and avoids black wedges. */
+const prismShader = compileShader(gl.FRAGMENT_SHADER, `
+    precision highp float;
+    precision highp sampler2D;
+    varying vec2 vUv;
+    uniform sampler2D uTexture;
+    uniform float uStrength;
+    uniform float uRotation;
+    uniform float uAspect;
+    const float PI = 3.14159265358979;
+
+    vec2 reflectUv (vec2 uv) {
+        uv = mod(uv, 2.0);
+        return 1.0 - abs(uv - 1.0);
+    }
+    vec2 fold (vec2 p) {
+        float r = length(p);
+        float a = atan(p.y, p.x);
+        const float wedge = PI / 6.0;
+        a = mod(a + wedge, 2.0 * wedge);
+        a = abs(a - wedge);
+        // Also mirror radially so petals repeat toward the edges and every
+        // sample stays inside the original frame's inscribed colour disc.
+        const float reach = 0.50;
+        r = abs(mod(r + reach, 2.0 * reach) - reach);
+        return vec2(cos(a), sin(a)) * r;
+    }
+    vec3 scene (vec2 p) {
+        vec2 q = fold(p);
+        return texture2D(uTexture, reflectUv(vec2(q.x / uAspect + 0.5, q.y + 0.5))).rgb;
+    }
+    void main () {
+        vec3 original = texture2D(uTexture, vUv).rgb;
+        float s = clamp(uStrength, 0.0, 1.0);
+        if (s < 0.001) {
+            gl_FragColor = vec4(original, 1.0);
+            return;
+        }
+        vec2 p = vec2((vUv.x - 0.5) * uAspect, vUv.y - 0.5);
+        float cr = cos(uRotation), sr = sin(uRotation);
+        p = vec2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
+        float fringe = 0.012 * s;
+        vec3 center = scene(p);
+        vec3 red = scene(p * (1.0 - fringe));
+        vec3 blue = scene(p * (1.0 + fringe));
+        // Mirroring one bright wedge around the whole frame would otherwise
+        // multiply its energy by the petal count and blow out to neon white.
+        vec3 prism = vec3(red.r, center.g, blue.b) * 0.82;
+        gl_FragColor = vec4(mix(original, prism, smoothstep(0.0, 1.0, s)), 1.0);
+    }
+`);
+
 /* ================================================================
    Fullscreen quad
    ================================================================ */
@@ -1585,6 +1646,7 @@ const gradientSubtractProgram = new Program(baseVertexShader, gradientSubtractSh
 const laneConfineProgram     = new Program(baseVertexShader, laneConfineShader);
 const displayProgram         = new Program(baseVertexShader, displayShader);
 const asciiProgram           = new Program(baseVertexShader, asciiShader);
+const prismProgram           = new Program(baseVertexShader, prismShader);
 
 /* ================================================================
    Framebuffers
@@ -1592,6 +1654,7 @@ const asciiProgram           = new Program(baseVertexShader, asciiShader);
 let dye, velocity, divergence, curl, pressure;
 let vocalDye;                      // voice-only dye layer, composited on top
 let bgLayer;                       // advected copy of the imported background image
+let prismScene;                    // final RGBA frame before the optional geometric pass
 let bgPristine = null;             // untouched upload, restore source (texture)
 let bgSourceCanvas = null;         // CPU copy, used for band-color extraction
 let bgImgAspect = 1;
@@ -1671,6 +1734,8 @@ function initFramebuffers () {
     curl = createFBO(simRes.width, simRes.height, r.internalFormat, r.format, texType, gl.NEAREST);
     pressure = createDoubleFBO(simRes.width, simRes.height, r.internalFormat, r.format, texType, gl.NEAREST);
     bgLayer = createDoubleFBO(dyeRes.width, dyeRes.height, rgba.internalFormat, rgba.format, texType, filtering);
+    prismScene = createFBO(gl.drawingBufferWidth, gl.drawingBufferHeight,
+                           gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
     if (hasBgImage) redrawBackground();
 }
 
@@ -1917,6 +1982,18 @@ function bpmExposure () {
     return e * (1 + beatGlow * BPM_PULSE_GLOW) * arc;
 }
 
+function prismActive () {
+    return currentFilter === 'PRISM' && config.FILTER_STRENGTH > 0.01 && !!prismScene;
+}
+function renderPrism () {
+    prismProgram.bind();
+    gl.uniform1i(prismProgram.uniforms.uTexture, prismScene.attach(0));
+    gl.uniform1f(prismProgram.uniforms.uStrength, Math.min(1, Math.max(0, config.FILTER_STRENGTH / 100)));
+    gl.uniform1f(prismProgram.uniforms.uRotation, simTime * 0.045);
+    gl.uniform1f(prismProgram.uniforms.uAspect, gl.drawingBufferWidth / Math.max(1, gl.drawingBufferHeight));
+    blit(null);
+}
+
 function render () {
     if (currentFilter === 'ASCII') { renderAscii(); return; }
     displayProgram.bind();
@@ -1933,7 +2010,12 @@ function render () {
     gl.uniform1f(displayProgram.uniforms.uVocalBoost, config.VOCAL_BOOST);
     gl.uniform1f(displayProgram.uniforms.uExposure, bpmExposure());
     gl.uniform1f(displayProgram.uniforms.uContrast, config.CONTRAST);
-    blit(null);
+    if (prismActive()) {
+        blit(prismScene);
+        renderPrism();
+    } else {
+        blit(null);
+    }
 }
 
 /* ASCII filter: the dye field re-drawn as a grid of characters, glyph
@@ -4651,6 +4733,7 @@ const I18N_ZH = {
     'Pop': '波普',
     'ASCII': '字符',
     'Matrix': '矩阵',
+    'Prism': '棱镜',
     'present': '演示',
     'Simulation': '模拟',
     'Audio': '音频',
@@ -5064,6 +5147,11 @@ document.querySelectorAll('#filters button').forEach(btn => {
         btn.classList.add('active');
         currentFilter = btn.dataset.filter;
         document.getElementById('filter-overlay').dataset.filter = currentFilter;
+        if (currentFilter === 'PRISM' && config.FILTER_STRENGTH < 0.01) {
+            config.FILTER_STRENGTH = 65;
+            refreshPanel();
+            applyFilterStrength();
+        }
         updateFilterStrVisibility();
         saveSettings();
     });
