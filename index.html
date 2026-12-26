@@ -899,7 +899,7 @@ let currentLang = 'en';
 const STORAGE_KEY = 'yimswavevj-v1';
 const LEGACY_STORAGE_KEY = 'swirl-core-v1';   // pre-rename settings, read once as fallback
 const PRESETS_KEY = 'yimswavevj-presets-v1';
-const STATE_VERSION = 4;                       // v4: FLOW_SPEED default 1→2; v3: input gain boost; v2+: EXPOSURE is EV offset
+const STATE_VERSION = 5;                       // v5: per-band gain/sens calibration; v4: FLOW_SPEED default; v3: input gain; v2+: exposure EV
 const EXPOSURE_STATE_VERSION = 2;
 const INPUT_GAIN_BOOST = 1.3;
 const MAX_INPUT_GAIN = 5;
@@ -1908,13 +1908,18 @@ const SPLAT_TUNING = {
     bandTriggerColor: 1.15, bandTriggerVel: 1.15,
     vocalTriggerColor: 0.6, vocalTriggerVel: 0.55,
 };
-/* High and Ultra-high have little sustained spectral energy, so their two
-   default voices need a much stronger local dye weight than the low bands.
-   A high-gain roll-off keeps that boost from turning bright hits into a flat
-   ceiling when global art controls / exposure are pushed. */
-const SIZZLE_BRIGHTNESS_WEIGHT = 5.30;
-const SIZZLE_HIGH_GAIN_ROLLOFF = 0.52;
-const MIST_BRIGHTNESS_WEIGHT = 2.20;
+/* Initial ink weights measured on the real renderer: an equal synthetic hit
+   (one onset at strength .5, then band.level .35 for 1.8s) showed the old
+   defaults ranging from 35k to 569k integrated brightness units. The quieter
+   default voices get calibrated up toward the same useful working range.
+   These are starting weights, not user parameters; each effect still exposes
+   its own Size/Density/Decay controls. Sizzle and Mist keep a local
+   high-gain roll-off so the weights do not turn into flat white/neon blocks. */
+const INK_WEIGHT = Object.freeze({
+    thud: 3.40, swell: 8.50, crack: 2.40, pluck: 2.00,
+    spark: 1.80, sizzle: 11.00, mist: 2.80,
+});
+const SIZZLE_HIGH_GAIN_ROLLOFF = 0.80;
 let splatGain = 1;
 let splatVelocityGain = 1;
 function splat (x, y, dx, dy, color, radiusScale = 1, laneTag = 1.0, layer = null) {
@@ -2036,9 +2041,18 @@ const NUM_BANDS = BANDS.length;
 
 /* Per-band user tuning: frequency edges, gain, onset sensitivity,
    envelope attack/release (ms), enable, dye color. Editable in the panel. */
+/* Gain compensates the quieter upper analyser bands; sensitivity lowers the
+   relative-jump threshold for them so a real hi-hat/air hit can cross it.
+   Low bands stay at unity gain so their much larger raw energy does not flood
+   the newly calibrated ink weights. */
+const BAND_DEFAULT_GAIN = [1.00, 1.00, 1.00, 1.00, 1.10, 1.20, 1.32];
+const BAND_DEFAULT_SENS = [0.50, 0.50, 0.50, 0.50, 0.54, 0.60, 0.66];
 function bandDefaultColor (i) { return rgbToHex(HSVtoRGB(BANDS[i].hue, 1, 1)); }
 function makeDefaultBandCfg () {
-    return BANDS.map((b, i) => ({ lo: b.lo, hi: b.hi, gain: 1, sens: 0.5, attack: 33, release: 250, on: true, color: bandDefaultColor(i) }));
+    return BANDS.map((b, i) => ({
+        lo: b.lo, hi: b.hi, gain: BAND_DEFAULT_GAIN[i], sens: BAND_DEFAULT_SENS[i],
+        attack: 33, release: 250, on: true, color: bandDefaultColor(i),
+    }));
 }
 let bandCfg = makeDefaultBandCfg();
 
@@ -3626,9 +3640,9 @@ const EFFECTS = {
                             const a = (k / n) * Math.PI * 2;
                             emit(i, bl.x + Math.cos(a) * bl.r * 0.3, bl.y + Math.sin(a) * bl.r * 0.18,
                                  Math.cos(a) * p('force') * bl.a, Math.sin(a) * p('force') * bl.a * 0.5,
-                                 bandTint(i, 0.5, bl.a * 0.35), bl.r * 0.35);
+                                 bandTint(i, 0.5, bl.a * 0.35 * INK_WEIGHT.thud), bl.r * 0.35);
                         }
-                        emit(i, bl.x, bl.y, 0, 0, bandTint(i, 0.4, bl.a * 0.6), bl.r * 0.5);
+                        emit(i, bl.x, bl.y, 0, 0, bandTint(i, 0.4, bl.a * 0.6 * INK_WEIGHT.thud), bl.r * 0.5);
                     }
                 },
             };
@@ -3654,7 +3668,7 @@ const EFFECTS = {
                         const x = k / N;
                         const wob = Math.sin(ph + k * 0.7) * 0.02 * p('rise');
                         emit(i, x, 0.5 + wob, 0, 30 * p('rise') + band.level * 80,
-                             bandTint(i, 0.55, env * 0.35), p('width') * 0.6);
+                             bandTint(i, 0.55, env * 0.35 * INK_WEIGHT.swell), p('width') * 0.6);
                     }
                 },
             };
@@ -3687,7 +3701,7 @@ const EFFECTS = {
                         pt.life *= Math.exp(-p('decay') * dt);
                         if (pt.life < 0.03) { parts.splice(k, 1); continue; }
                         emit(i, pt.x, pt.y, pt.vx * p('force'), pt.vy * p('force'),
-                             bandTint(i, 0.8, pt.life * 0.5), 0.2 + pt.life * 0.25);
+                             bandTint(i, 0.8, pt.life * 0.5 * INK_WEIGHT.crack), 0.2 + pt.life * 0.25);
                     }
                 },
             };
@@ -3721,9 +3735,9 @@ const EFFECTS = {
                         g.life *= Math.exp(-dt / p('sustain'));
                         if (g.life < 0.02) { grains.splice(k, 1); continue; }
                         emit(i, g.x, g.y, g.vx * 450, g.vy * 450,
-                             bandTint(i, 0.85, g.life * 0.5), 0.3);
+                             bandTint(i, 0.85, g.life * 0.5 * INK_WEIGHT.pluck), 0.3);
                         emit(i, g.x - g.vx * 0.02, g.y - g.vy * 0.02, 0, 0,
-                             bandTint(i, 0.5, g.life * 0.25), 0.45);
+                             bandTint(i, 0.5, g.life * 0.25 * INK_WEIGHT.pluck), 0.45);
                     }
                 },
             };
@@ -3758,7 +3772,7 @@ const EFFECTS = {
                         if (sp.life < 0.02) { sparks.splice(k, 1); continue; }
                         const twinkle = 0.6 + 0.4 * Math.sin(tw + sp.tw);
                         emit(i, sp.x, sp.y, sp.vx * 450, sp.vy * 450,
-                             bandTint(i, 0.7, sp.life * twinkle * p('glow')), 0.22 + sp.life * 0.2);
+                             bandTint(i, 0.7, sp.life * twinkle * p('glow') * INK_WEIGHT.spark), 0.22 + sp.life * 0.2);
                     }
                 },
             };
@@ -3800,7 +3814,7 @@ const EFFECTS = {
                         pt.life *= Math.exp(-p('decay') * dt);
                         if (pt.life < 0.02) { parts.splice(k, 1); continue; }
                         emit(i, pt.x, pt.y, pt.vx * 400, pt.vy * 400,
-                             bandTint(i, 0.6, pt.life * 0.4 * SIZZLE_BRIGHTNESS_WEIGHT * pigment),
+                             bandTint(i, 0.6, pt.life * 0.4 * INK_WEIGHT.sizzle * pigment),
                              p('size') * (0.5 + pt.life * 0.5));
                     }
                 },
@@ -3850,10 +3864,10 @@ const EFFECTS = {
                         modeBrightness() *
                         (EXPOSURE_BASE / 0.18) *
                         Math.pow(2, Math.max(0, config.EXPOSURE) / 2);
-                    // Same local high-gain guard as Rain: the slightly stronger
-                    // roll-off keeps the soft haze detail below a flat ceiling
-                    // after the global baseline and +4 range enlargement.
-                    const pigment = 1 / Math.pow(Math.max(1, load), 0.82);
+                    // Same local high-gain guard as Rain, with extra headroom
+                    // for the calibrated Mist weight so boosted exposure still
+                    // keeps the soft haze detail below a flat ceiling.
+                    const pigment = 1 / Math.pow(Math.max(1, load), 0.95);
                     const drive = Math.min(1.1, power);
                     for (const w of wisps) {
                         w.phase += dt * w.speed * (0.72 + drive * 0.40);
@@ -3863,7 +3877,7 @@ const EFFECTS = {
                              Math.cos(w.phase) * w.speed * 54 * drift,
                              16 + drive * 44 * w.gain,
                              bandTint(i, 0.36, (0.72 + 10.80 * drive / (1 + 4.50 * drive)) *
-                                      w.gain * pigment * MIST_BRIGHTNESS_WEIGHT,
+                                      w.gain * pigment * INK_WEIGHT.mist,
                                       Math.sin(w.phase * 0.4) * 0.025),
                              p('size') * w.scale * (0.88 + 0.16 * drive));
                     }
@@ -5171,6 +5185,7 @@ function applyConfigFromState (c, stateVersion) {
 
 function applyState (s) {
     if (!s) return;
+    const sv = Number(s.version) || 0;
     applyConfigFromState(s.config, s.version);
     if (s.mode && RIGS[s.mode]) {
         currentMode = s.mode;
@@ -5197,6 +5212,14 @@ function applyState (s) {
             });
             if (typeof c.on === 'boolean') d.on = c.on;
             if (typeof c.color === 'string' && hexToRgb(c.color)) d.color = c.color;
+            // v4 and older stored the old untouched defaults (gain 1,
+            // sensitivity .5). Move only those values to the calibrated
+            // per-band defaults once; deliberate custom values survive.
+            if (sv < 5) {
+                const calibrated = makeDefaultBandCfg()[i];
+                if (c.gain === 1) d.gain = calibrated.gain;
+                if (c.sens === 0.5) d.sens = calibrated.sens;
+            }
         });
     }
     liveParams = BANDS.map((_, i) => Object.assign(defaultParams(assignments[i]),
