@@ -950,44 +950,46 @@
 /* ================================================================
    Config
    ================================================================ */
+/* Factory defaults captured from the user's saved BANDS setup on 2026-12-26.
+   Reset Settings / first launch now restores this complete working look. */
 const DEFAULTS = {
     SIM_RESOLUTION: 128,
     DYE_RESOLUTION: 512,
-    DENSITY_DISSIPATION: 1.0,
-    VELOCITY_DISSIPATION: 0.2,
+    DENSITY_DISSIPATION: 1.3,
+    VELOCITY_DISSIPATION: 0.7,
     PRESSURE: 0.8,
     PRESSURE_ITERATIONS: 20,
-    CURL: 30,
-    SPLAT_RADIUS: 0.25,
+    CURL: 0,
+    SPLAT_RADIUS: 0.34,
     SPLAT_FORCE: 6000,
-    MIC_GAIN: 1.3,
+    MIC_GAIN: 5,
     BEAT_SENS: 0.5,
-    SLEEP_DELAY: 2,
-    VOLUME: 0.8,
-    COMPRESSION: 25,
-    FILTER_STRENGTH: 50,
-    FLOW_SPEED: 2,
+    SLEEP_DELAY: 0.5,
+    VOLUME: 1,
+    COMPRESSION: 0,
+    FILTER_STRENGTH: 0,
+    FLOW_SPEED: 5.25,
     LANE_COUNT: 7,
-    LANE_LEASH: 3,
+    LANE_LEASH: 4,
     HUE_SHIFT: 0,
-    SATURATION: 1,
-    INTENSITY: 1,
-    EXPOSURE: 0,
-    CONTRAST: 1,
-    BG_COLOR: '#000000',
+    SATURATION: 1.35,
+    INTENSITY: 2,
+    EXPOSURE: 3.45,
+    CONTRAST: 0.95,
+    BG_COLOR: '#011119',
     VOCAL_ON: 1,
-    VOCAL_GAIN: 1,
-    VOCAL_SENS: 0.5,
-    VOCAL_COLOR: '#ffffff',
-    VOCAL_DENSITY: 1,
-    VOCAL_BOOST: 1.5,
+    VOCAL_GAIN: 1.85,
+    VOCAL_SENS: 0.65,
+    VOCAL_COLOR: '#8f5e0a',
+    VOCAL_DENSITY: 0.25,
+    VOCAL_BOOST: 0.85,
     VOCAL_FLOW: 0.4,
     BPM_FOLLOW: 1,
-    BPM_BREATH: 0.5,
-    BPM_PULSE: 0.5,
+    BPM_BREATH: 0.55,
+    BPM_PULSE: 0.65,
     BPM_EVERY: 4,
-    BPM_GATE: 0.12,
-    BANDS_DENSITY: 1,
+    BPM_GATE: 0.02,
+    BANDS_DENSITY: 2,
 };
 let config = Object.assign({}, DEFAULTS);
 
@@ -998,7 +1000,7 @@ let currentLang = 'en';
 const STORAGE_KEY = 'yimswavevj-v1';
 const LEGACY_STORAGE_KEY = 'swirl-core-v1';   // pre-rename settings, read once as fallback
 const PRESETS_KEY = 'yimswavevj-presets-v1';
-const STATE_VERSION = 5;                       // v5: per-band gain/sens calibration; v4: FLOW_SPEED default; v3: input gain; v2+: exposure EV
+const STATE_VERSION = 6;                       // v6: user's live setup captured as factory defaults; v5: band calibration; v4: flow default; v3: input gain; v2+: exposure EV
 const EXPOSURE_STATE_VERSION = 2;
 const INPUT_GAIN_BOOST = 1.3;
 const MAX_INPUT_GAIN = 5;
@@ -2134,30 +2136,32 @@ function applyArt (c) {
 /* Seven frequency lanes, named only by their spectral region rather than
    guessing which instrument happens to occupy that range. */
 const BANDS = [
-    { name: 'Sub-low',   zh: '超低频', lo: 30,   hi: 80,    hue: 0.00 },
+    { name: 'Sub-low',   zh: '超低频', lo: 20,   hi: 80,    hue: 0.00 },
     { name: 'Low',       zh: '低频',   lo: 80,   hi: 200,   hue: 0.07 },
     { name: 'Low-mid',   zh: '中低频', lo: 200,  hi: 500,   hue: 0.60 },
     { name: 'Mid',       zh: '中频',   lo: 500,  hi: 1500,  hue: 0.35 },
     { name: 'High-mid',  zh: '中高频', lo: 1500, hi: 3500,  hue: 0.50 },
     { name: 'High',      zh: '高频',   lo: 3500, hi: 7000,  hue: 0.13 },
-    { name: 'Ultra-high', zh: '超高频', lo: 7000, hi: 14000, hue: 0.75 },
+    { name: 'Ultra-high', zh: '超高频', lo: 6000, hi: 14000, hue: 0.75 },
 ];
 const NUM_BANDS = BANDS.length;
 
 /* Per-band user tuning: frequency edges, gain, onset sensitivity,
    envelope attack/release (ms), enable, dye color. Editable in the panel. */
-/* Gain compensates the quieter upper analyser bands; sensitivity lowers the
-   relative-jump threshold for them so a real hi-hat/air hit can cross it.
-   Low bands stay at unity gain so their much larger raw energy does not flood
-   the newly calibrated ink weights. */
-const BAND_DEFAULT_GAIN = [1.00, 1.00, 1.00, 1.00, 1.10, 1.20, 1.32];
-const BAND_DEFAULT_SENS = [0.50, 0.50, 0.50, 0.50, 0.54, 0.60, 0.66];
-function bandDefaultColor (i) { return rgbToHex(HSVtoRGB(BANDS[i].hue, 1, 1)); }
+/* The user's live seven-band tuning captured on 2026-12-26: frequency edges,
+   gain, sensitivity, attack/release, enabled state and exact colours. */
+const DEFAULT_BAND_CFG = Object.freeze([
+    { lo: 20, hi: 80, gain: 3, sens: 1, attack: 30, release: 140, on: true, color: '#9900ff' },
+    { lo: 80, hi: 200, gain: 2.25, sens: 0.8, attack: 33, release: 250, on: true, color: '#3300ff' },
+    { lo: 200, hi: 500, gain: 0.45, sens: 0.5, attack: 33, release: 250, on: true, color: '#0084ff' },
+    { lo: 500, hi: 1500, gain: 0.1, sens: 0.7, attack: 17, release: 190, on: true, color: '#00d5ff' },
+    { lo: 1500, hi: 3500, gain: 0.3, sens: 0.54, attack: 33, release: 250, on: true, color: '#00ffb3' },
+    { lo: 3500, hi: 7000, gain: 3, sens: 1, attack: 9, release: 150, on: true, color: '#b8fffa' },
+    { lo: 6000, hi: 14000, gain: 3, sens: 1, attack: 33, release: 250, on: true, color: '#fef09f' },
+].map(c => Object.freeze(c)));
+function bandDefaultColor (i) { return DEFAULT_BAND_CFG[i].color; }
 function makeDefaultBandCfg () {
-    return BANDS.map((b, i) => ({
-        lo: b.lo, hi: b.hi, gain: BAND_DEFAULT_GAIN[i], sens: BAND_DEFAULT_SENS[i],
-        attack: 33, release: 250, on: true, color: bandDefaultColor(i),
-    }));
+    return DEFAULT_BAND_CFG.map(c => Object.assign({}, c));
 }
 let bandCfg = makeDefaultBandCfg();
 
@@ -3996,7 +4000,8 @@ const EFFECTS = {
 
 /* Routing table: which effect each band drives (percussion-driven default:
    kick → Pulse rings, snare → Vortex). */
-let assignments = ['Thud', 'Swell', 'Crack', 'Pluck', 'Spark', 'Sizzle', 'Mist'];
+const DEFAULT_ASSIGNMENTS = Object.freeze(['Thud', 'InkDrop', 'Rain', 'Pluck', 'Aurora', 'Rain', 'Lattice']);
+let assignments = DEFAULT_ASSIGNMENTS.slice();
 
 /* Per-band effect menu: each lane offers its preset effect + its dedicated
    one (the other 8 old effects were removed). */
@@ -4017,7 +4022,24 @@ function defaultParams (effectName) {
     (EFFECTS[effectName].params || []).forEach(d => { out[d.key] = d.def; });
     return out;
 }
-let liveParams = BANDS.map((_, i) => defaultParams(assignments[i]));
+/* Captured per-band effect parameters. Rain appears on both Snare (Low-mid)
+   and High with different tuning, so defaults are stored per lane, not just
+   by effect name. */
+const DEFAULT_EFFECT_PARAMS = Object.freeze([
+    { size: 1.2, force: 740, decay: 2 },
+    { size: 2.15, gravity: 3.7, splash: 1320 },
+    { density: 26, speed: 600, size: 0.28 },
+    { density: 4, spread: 0.88, sustain: 1.1 },
+    { waves: 1.6, height: 1, glow: 1 },
+    { density: 60, speed: 1200, size: 0.8 },
+    { cols: 9, wave: 1.4, glow: 1 },
+].map(p => Object.freeze(p)));
+function defaultBandParams (i, effectName = assignments[i]) {
+    const out = defaultParams(effectName);
+    if (effectName === DEFAULT_ASSIGNMENTS[i]) Object.assign(out, DEFAULT_EFFECT_PARAMS[i]);
+    return out;
+}
+let liveParams = BANDS.map((_, i) => defaultBandParams(i));
 
 function makeParamGetter (i) {
     return key => {
@@ -4030,14 +4052,16 @@ let voices = [];
 function rebuildVoices () {
     voices = BANDS.map((b, i) => {
         const name = EFFECTS[assignments[i]] ? assignments[i] : 'Thud';
-        if (!liveParams[i]) liveParams[i] = defaultParams(name);
+        if (!liveParams[i]) liveParams[i] = defaultBandParams(i, name);
         return EFFECTS[name].create(i, makeParamGetter(i));
     });
 }
 
 /* BANDS mode: every band drives its own voice inside its own lane. */
 RIGS.BANDS = {
-    config: { CURL: 25, DENSITY_DISSIPATION: 1.0, VELOCITY_DISSIPATION: 0.2, SPLAT_RADIUS: 0.25 },
+    // Captured alongside the user's default setup; applyMode(BANDS) must not
+    // overwrite these tuned fluid values on boot or after Reset Settings.
+    config: { CURL: 0, DENSITY_DISSIPATION: 1.3, VELOCITY_DISSIPATION: 0.7, SPLAT_RADIUS: 0.34 },
     update (dt, t) {
         for (let i = 0; i < NUM_BANDS; i++) {
             const band = audio.bands[i], v = voices[i];
@@ -4415,7 +4439,7 @@ function buildBandsSection () {
 
         sel.addEventListener('change', () => {
             assignments[i] = sel.value;
-            liveParams[i] = defaultParams(sel.value);
+            liveParams[i] = defaultBandParams(i, sel.value);
             voices[i] = EFFECTS[sel.value].create(i, makeParamGetter(i));
             const fresh = buildBandDetail(i);
             fresh.style.display = detail.style.display;
@@ -5236,8 +5260,8 @@ function bindPanel () {
     document.getElementById('reset-settings').addEventListener('click', () => {
         config = Object.assign({}, DEFAULTS);
         bandCfg = makeDefaultBandCfg();
-        assignments = ['Thud', 'Swell', 'Crack', 'Pluck', 'Spark', 'Sizzle', 'Mist'];
-        liveParams = BANDS.map((_, i) => defaultParams(assignments[i]));
+        assignments = DEFAULT_ASSIGNMENTS.slice();
+        liveParams = BANDS.map((_, i) => defaultBandParams(i));
         buildBandsSection();
         buildVocalSection();
         buildBpmSection();
@@ -5329,7 +5353,7 @@ function applyState (s) {
             }
         });
     }
-    liveParams = BANDS.map((_, i) => Object.assign(defaultParams(assignments[i]),
+    liveParams = BANDS.map((_, i) => Object.assign(defaultBandParams(i, assignments[i]),
         (Array.isArray(s.effectParams) && s.effectParams[i]) || {}));
     if (s.vocalFx && VOCAL_EFFECTS[s.vocalFx.name]) {
         vocalFx.name = s.vocalFx.name;
