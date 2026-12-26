@@ -1594,7 +1594,11 @@ const rippleShader = compileShader(gl.FRAGMENT_SHADER, `
         float swell = 0.032 * (rr / sqrt(1.0 + 4.0 * rr * rr)) * exp(-rr * 0.9);
         float ring = (0.034 * sin(rr * 18.5 - uTime * 1.9 - 1.15)
                     + 0.012 * sin(rr * 34.0 + uTime * 2.8 + 0.4)) * exp(-rr * 0.42);
-        float bent = max(0.0, rr + swell + ring);
+        // Bend as a radial magnification, not as an additive offset: at the
+        // centre rr*(1+bend) is always 0 and smooth. Adding the ring offset
+        // directly left a small negative radius at r≈0; clamping it pulled
+        // a whole neighbourhood onto the centre pixel and made a cone/pinch.
+        float bent = rr * (1.0 + 1.9 * (swell + ring));
         vec2 q = dir * bent;
         vec2 uv = vec2(q.x / uAspect + 0.5, q.y + 0.5);
         return texture2D(uTexture, reflectUv(uv)).rgb;
