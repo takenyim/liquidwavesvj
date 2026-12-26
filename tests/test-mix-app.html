@@ -604,7 +604,7 @@
         .filters button:first-child { margin-left: 0; }
         .panel-toggle { top: 108px; left: 14px; }
         .post-fx { top: 72px; right: 12px; max-width: calc(100vw - 24px); padding-left: 8px; }
-        .post-fx-label { display: none; }
+        .post-fx-label { margin-right: 4px; letter-spacing: 0.08em; }
         .post-fx button { padding: 6px 7px; }
         .post-fx .filter-str { padding: 0 4px; }
         .post-fx .filter-str input { width: 58px; }
@@ -669,7 +669,6 @@
             <button type="button" data-post="NONE" class="active" data-i18n="Off">Off</button>
             <button type="button" data-post="PRISM" data-i18n="Prism">Prism</button>
             <button type="button" data-post="RIPPLE" data-i18n="Ripple Glass">Ripple Glass</button>
-            <button type="button" data-post="HALATION" data-i18n="Halation">Halation</button>
             <span class="filter-str" id="post-str" hidden>
                 <input type="range" min="0" max="100" step="1" data-config="POST_STRENGTH" data-i18n-title="Post FX strength" title="Post FX strength">
             </span>
@@ -1720,73 +1719,6 @@ const rippleShader = compileShader(gl.FRAGMENT_SHADER, `
     }
 `);
 
-/* Halation: photographic highlight bloom. A bright-pass extracts only the
-   luminous dye, a separable Gaussian diffuses it at quarter resolution, and
-   the slightly amber halo is screened back over the untouched picture.
-   Dark areas stay dark; only highlights scatter light into their neighbours.
-   Three tiny passes (bright/downsample, H blur, V blur) + one composite. */
-const halationBrightShader = compileShader(gl.FRAGMENT_SHADER, `
-    precision highp float;
-    precision highp sampler2D;
-    varying vec2 vUv;
-    uniform sampler2D uTexture;
-    uniform vec2 uTexel;
-    void main () {
-        // Four bilinear taps cover each 4x4 source footprint while downsampling.
-        vec3 col = texture2D(uTexture, vUv + vec2(-uTexel.x, -uTexel.y)).rgb
-                 + texture2D(uTexture, vUv + vec2( uTexel.x, -uTexel.y)).rgb
-                 + texture2D(uTexture, vUv + vec2(-uTexel.x,  uTexel.y)).rgb
-                 + texture2D(uTexture, vUv + vec2( uTexel.x,  uTexel.y)).rgb;
-        col *= 0.25;
-        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        float mask = smoothstep(0.24, 0.74, lum);
-        gl_FragColor = vec4(col * mask, 1.0);
-    }
-`);
-const halationBlurShader = compileShader(gl.FRAGMENT_SHADER, `
-    precision highp float;
-    precision highp sampler2D;
-    varying vec2 vUv;
-    uniform sampler2D uTexture;
-    uniform vec2 uStep;
-    void main () {
-        // Normalised 13-tap Gaussian, sigma 3 low-res texels (~12px at 1/4 res).
-        vec3 sum = texture2D(uTexture, vUv).rgb * 0.137023;
-        sum += (texture2D(uTexture, vUv + uStep * 1.0) + texture2D(uTexture, vUv - uStep * 1.0)).rgb * 0.129618;
-        sum += (texture2D(uTexture, vUv + uStep * 2.0) + texture2D(uTexture, vUv - uStep * 2.0)).rgb * 0.109719;
-        sum += (texture2D(uTexture, vUv + uStep * 3.0) + texture2D(uTexture, vUv - uStep * 3.0)).rgb * 0.083109;
-        sum += (texture2D(uTexture, vUv + uStep * 4.0) + texture2D(uTexture, vUv - uStep * 4.0)).rgb * 0.056332;
-        sum += (texture2D(uTexture, vUv + uStep * 5.0) + texture2D(uTexture, vUv - uStep * 5.0)).rgb * 0.034167;
-        sum += (texture2D(uTexture, vUv + uStep * 6.0) + texture2D(uTexture, vUv - uStep * 6.0)).rgb * 0.018544;
-        gl_FragColor = vec4(sum, 1.0);
-    }
-`);
-const halationCompositeShader = compileShader(gl.FRAGMENT_SHADER, `
-    precision highp float;
-    precision highp sampler2D;
-    varying vec2 vUv;
-    uniform sampler2D uTexture;
-    uniform sampler2D uGlow;
-    uniform float uStrength;
-    void main () {
-        vec3 original = texture2D(uTexture, vUv).rgb;
-        float s = clamp(uStrength, 0.0, 1.0);
-        if (s < 0.001) {
-            gl_FragColor = vec4(original, 1.0);
-            return;
-        }
-        vec3 glow = texture2D(uGlow, vUv).rgb;
-        // Film halation scatters longer red wavelengths a little further:
-        // the cyan/gold dyes gain a restrained warm edge rather than a neon rim.
-        vec3 halo = vec3(1.0) - exp(-glow * vec3(1.24, 1.035, 0.84) * (1.9 * s));
-        // A tiny highlight roll-off leaves headroom for the scattered light,
-        // like halation in film rather than simply boosting whites to clipping.
-        float peak = dot(original, vec3(0.2126, 0.7152, 0.0722));
-        vec3 base = original * (1.0 - 0.065 * s * smoothstep(0.42, 0.95, peak));
-        gl_FragColor = vec4(vec3(1.0) - (1.0 - base) * (1.0 - halo), 1.0);
-    }
-`);
-
 /* ================================================================
    Fullscreen quad
    ================================================================ */
@@ -1832,9 +1764,6 @@ const displayProgram         = new Program(baseVertexShader, displayShader);
 const asciiProgram           = new Program(baseVertexShader, asciiShader);
 const prismProgram           = new Program(baseVertexShader, prismShader);
 const rippleProgram          = new Program(baseVertexShader, rippleShader);
-const halationBrightProgram  = new Program(baseVertexShader, halationBrightShader);
-const halationBlurProgram    = new Program(baseVertexShader, halationBlurShader);
-const halationCompositeProgram = new Program(baseVertexShader, halationCompositeShader);
 
 /* ================================================================
    Framebuffers
@@ -1843,7 +1772,6 @@ let dye, velocity, divergence, curl, pressure;
 let vocalDye;                      // voice-only dye layer, composited on top
 let bgLayer;                       // advected copy of the imported background image
 let postScene;                     // final RGBA frame before the selected WebGL Post FX
-let halationA, halationB;           // quarter-res bright buffer and blur ping-pong
 let bgPristine = null;             // untouched upload, restore source (texture)
 let bgSourceCanvas = null;         // CPU copy, used for band-color extraction
 let bgImgAspect = 1;
@@ -1925,10 +1853,6 @@ function initFramebuffers () {
     bgLayer = createDoubleFBO(dyeRes.width, dyeRes.height, rgba.internalFormat, rgba.format, texType, filtering);
     postScene = createFBO(gl.drawingBufferWidth, gl.drawingBufferHeight,
                           gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-    const halW = Math.max(1, Math.ceil(gl.drawingBufferWidth / 4));
-    const halH = Math.max(1, Math.ceil(gl.drawingBufferHeight / 4));
-    halationA = createFBO(halW, halH, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
-    halationB = createFBO(halW, halH, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
     if (hasBgImage) redrawBackground();
 }
 
@@ -2176,7 +2100,7 @@ function bpmExposure () {
 }
 
 function postActive () {
-    return (currentPost === 'PRISM' || currentPost === 'RIPPLE' || currentPost === 'HALATION') &&
+    return (currentPost === 'PRISM' || currentPost === 'RIPPLE') &&
         config.POST_STRENGTH > 0.01 && !!postScene;
 }
 function renderPrism () {
@@ -2193,28 +2117,6 @@ function renderRippleGlass () {
     gl.uniform1f(rippleProgram.uniforms.uStrength, Math.min(1, Math.max(0, config.POST_STRENGTH / 100)));
     gl.uniform1f(rippleProgram.uniforms.uTime, simTime);
     gl.uniform1f(rippleProgram.uniforms.uAspect, gl.drawingBufferWidth / Math.max(1, gl.drawingBufferHeight));
-    blit(null);
-}
-function renderHalation () {
-    const s = Math.min(1, Math.max(0, config.POST_STRENGTH / 100));
-    // 1. Extract highlights while reducing to quarter resolution.
-    halationBrightProgram.bind();
-    gl.uniform1i(halationBrightProgram.uniforms.uTexture, postScene.attach(0));
-    gl.uniform2f(halationBrightProgram.uniforms.uTexel, 1 / Math.max(1, postScene.width), 1 / Math.max(1, postScene.height));
-    blit(halationA);
-    // 2. Separable Gaussian: horizontal, then vertical.
-    halationBlurProgram.bind();
-    gl.uniform1i(halationBlurProgram.uniforms.uTexture, halationA.attach(0));
-    gl.uniform2f(halationBlurProgram.uniforms.uStep, 1 / halationA.width, 0);
-    blit(halationB);
-    gl.uniform1i(halationBlurProgram.uniforms.uTexture, halationB.attach(0));
-    gl.uniform2f(halationBlurProgram.uniforms.uStep, 0, 1 / halationB.height);
-    blit(halationA);
-    // 3. Screen the warm, blurred highlights over the original frame.
-    halationCompositeProgram.bind();
-    gl.uniform1i(halationCompositeProgram.uniforms.uTexture, postScene.attach(0));
-    gl.uniform1i(halationCompositeProgram.uniforms.uGlow, halationA.attach(1));
-    gl.uniform1f(halationCompositeProgram.uniforms.uStrength, s);
     blit(null);
 }
 
@@ -2237,8 +2139,7 @@ function render () {
     if (postActive()) {
         blit(postScene);
         if (currentPost === 'PRISM') renderPrism();
-        else if (currentPost === 'RIPPLE') renderRippleGlass();
-        else renderHalation();
+        else renderRippleGlass();
     } else {
         blit(null);
     }
@@ -5030,7 +4931,6 @@ const I18N_ZH = {
     'Matrix': '矩阵',
     'Prism': '棱镜',
     'Ripple Glass': '水波玻璃',
-    'Halation': '柔光',
     'Post FX': '后处理',
     'Post FX strength': '后处理强度',
     'Off': '关闭',
@@ -5732,7 +5632,7 @@ function applyState (s) {
         // config sliders for mode keys were saved; keep saved values
     }
     const legacyPrism = s.filter === 'PRISM';
-    currentPost = (s.post === 'PRISM' || s.post === 'RIPPLE' || s.post === 'HALATION' || s.post === 'NONE') ? s.post : (legacyPrism ? 'PRISM' : 'NONE');
+    currentPost = (s.post === 'PRISM' || s.post === 'RIPPLE' || s.post === 'NONE') ? s.post : (legacyPrism ? 'PRISM' : 'NONE');
     updatePostFxUI();
     const cssFilter = legacyPrism ? 'NONE' : s.filter;
     if (cssFilter && document.querySelector(`#filters button[data-filter="${cssFilter}"]`)) {
