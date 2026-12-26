@@ -139,6 +139,9 @@
     .present-toggle { bottom: 60px; right: 28px; }
     .panel-toggle:hover, .present-toggle:hover,
     .panel-toggle.open { color: var(--hud-ink); }
+    /* The open drawer has its own × tab. Leaving the entry button above it
+       also puts "[-] Settings" on top of the first slider row. */
+    .panel-toggle.open { visibility: hidden; }
     .panel-toggle::before { content: '[+] '; }
     .panel-toggle.open::before { content: '[-] '; }
     .present-toggle::before { content: '[+] '; }
@@ -599,7 +602,6 @@
         .filters button:first-child { margin-left: 0; }
         .panel-toggle { top: 72px; left: 14px; }
         .post-fx { top: 72px; right: 12px; max-width: calc(100vw - 24px); }
-        .panel-toggle.open { visibility: hidden; }
         .footer-left, .footer-center { display: none; }
         .mic-status { bottom: 38px; right: 14px; font-size: 11px; }
         .lang-toggle { bottom: 14px; right: 14px; }
@@ -5301,9 +5303,17 @@ const panelToggle = document.getElementById('panel-toggle');
 function setPanelOpen (open) {
     panel.classList.toggle('open', open);
     panelToggle.classList.toggle('open', open);
+    panelToggle.setAttribute('aria-expanded', String(open));
 }
+panelToggle.setAttribute('aria-controls', 'panel');
+panelToggle.setAttribute('aria-expanded', 'false');
 panelToggle.addEventListener('click', () => setPanelOpen(!panel.classList.contains('open')));
 document.getElementById('panel-close').addEventListener('click', () => setPanelOpen(false));
+/* Desktop: clicking the artwork outside the drawer dismisses it immediately.
+   Mouse/trackpad only; touch interaction keeps its existing behaviour. */
+canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse' && panel.classList.contains('open')) setPanelOpen(false);
+});
 
 /* present mode */
 const presentToggle = document.getElementById('present-toggle');
